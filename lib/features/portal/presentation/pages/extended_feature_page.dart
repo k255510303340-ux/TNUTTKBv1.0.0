@@ -2,7 +2,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:tnut_student_app/core/config/tnut_config.dart';
 import 'package:tnut_student_app/core/schools/university_profile.dart';
 import 'package:tnut_student_app/core/theme/liquid_glass.dart';
 import 'package:tnut_student_app/features/portal/data/extended_portal_repository.dart';
@@ -264,30 +263,6 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
         ),
       ),
     );
-  }
-
-  String _originOfUrl(String rawUrl) {
-    final uri = Uri.tryParse(rawUrl.trim());
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-      return '';
-    }
-    return '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
-  }
-
-  String _resolveExternalUrl(String itemUrl, String apiUrl) {
-    final clean = itemUrl.trim();
-    if (clean.isEmpty) {
-      return '';
-    }
-    final lower = clean.toLowerCase();
-    if (lower.startsWith('http://') || lower.startsWith('https://')) {
-      return clean;
-    }
-    final base = Uri.tryParse(_originOfUrl(apiUrl));
-    if (base == null) {
-      return '';
-    }
-    return base.resolve(clean).toString();
   }
 
   Future<void> _copyText(

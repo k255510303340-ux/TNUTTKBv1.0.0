@@ -9,20 +9,10 @@ import 'package:tnut_student_app/features/portal/domain/portal_enroll_result.dar
 
 class ExtendedPortalRepository {
   final Dio _dio;
-  final Dio _externalDio;
 
   ExtendedPortalRepository({
     required Dio dio,
-    Dio? externalDio,
-  })  : _dio = dio,
-        _externalDio = externalDio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: TnutConfig.connectTimeout,
-                receiveTimeout: TnutConfig.receiveTimeout,
-                headers: const {'Accept': 'application/json'},
-              ),
-            );
+  }) : _dio = dio;
 
   dynamic _decodeDynamic(dynamic raw) {
     if (raw is String && raw.trim().isNotEmpty) {
