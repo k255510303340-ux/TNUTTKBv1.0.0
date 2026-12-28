@@ -2721,7 +2721,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
         ),
         const SizedBox(width: 8),
         _buildStatusBadge(
-          session.isPresent ? 'Có mặt' : 'Vắng',
+          session.isPresent ? 'Có mặt' : 'Vắng không phép',
           statusColor,
         ),
       ],
