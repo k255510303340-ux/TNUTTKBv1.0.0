@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:tnut_student_app/core/schools/university_profile.dart';
 import 'package:tnut_student_app/core/theme/liquid_glass.dart';
+import 'package:tnut_student_app/core/config/tnut_config.dart';
+import 'package:tnut_student_app/features/portal/electronic_invoice_file_helper.dart';
+import 'package:tnut_student_app/features/portal/electronic_invoice_section.dart';
 import 'package:tnut_student_app/features/portal/data/extended_portal_repository.dart';
 import 'package:tnut_student_app/features/portal/domain/extended_portal_models.dart';
 import 'package:tnut_student_app/features/portal/presentation/pages/portal_webview_page.dart';
@@ -115,6 +118,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
 
   List<SurveySemesterItem> _cachedSurveySemesters = const [];
   int? _selectedSurveySemester;
+  int _invoiceRefreshTick = 0;
 
   @override
   void initState() {
@@ -385,7 +389,10 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                             school,
                             forceRefreshSemesters: true,
                           );
-                          setState(() => _future = next);
+                          setState(() {
+                            _future = next;
+                            _invoiceRefreshTick++;
+                          });
                           if (next != null) {
                             await next.catchError((_) => null);
                           }
@@ -2271,6 +2278,9 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final allSlips = [...summary.slips, ...summary.dormSlips];
+    final isDemo = ref.watch(isDemoSessionProvider);
+    final ExtendedPortalRepository repo =
+        widget.repository ?? ref.read(extendedPortalRepositoryProvider);
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -2366,10 +2376,8 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        if (allSlips.isEmpty)
-          _buildEmptyCard(context, 'Hiện không có phiếu báo học phí.')
-        else ...[
+        if (allSlips.isNotEmpty) ...[
+          const SizedBox(height: 12),
           if (summary.slips.isNotEmpty) ...[
             const Text(
               'Phiếu báo học phí',
@@ -2395,6 +2403,26 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                 child: _buildEduBillSlipCard(context, school, slip),
               ),
           ],
+        ],
+        if (!isDemo)
+          ElectronicInvoiceSection(
+            service: ElectronicInvoiceService(
+              repo.dioClient,
+              listUrl: school.fullApiUrl(TnutConfig.electronicInvoiceListPath),
+              downloadVnptUrl: school.fullApiUrl(
+                TnutConfig.electronicInvoiceDownloadVnptPath,
+              ),
+            ),
+            accentColor: school.accentColor,
+            onSavePdfBytes: ElectronicInvoiceFileHelper.savePdfBytes,
+            onOpenLocalPdf: ElectronicInvoiceFileHelper.openLocalPdf,
+            onOpenUrl: ElectronicInvoiceFileHelper.openUrl,
+            refreshTrigger: _invoiceRefreshTick,
+            margin: const EdgeInsets.only(top: 12),
+          )
+        else if (allSlips.isEmpty) ...[
+          const SizedBox(height: 12),
+          _buildEmptyCard(context, 'Hiện không có phiếu báo học phí.'),
         ],
       ],
     );

@@ -11,13 +11,16 @@ class TnutConfig {
   static const String loginPath = '/auth/login';
   static const bool useFormUrlEncodedLogin = true;
 
-  /// Endpoint lõi + Phiếu báo & Nộp học phí (EduBill).
+  /// Endpoint lõi + Phiếu báo & Nộp học phí (EduBill) + Hóa đơn điện tử.
   static const String semestersPath = '/sch/w-locdshockytkbuser';
   static const String schedulesPath = '/sch/w-locdstkbtuanusertheohocky';
   static const String examsPath = '/epm/w-locdslichthisvtheohocky';
   static const String tuitionsPath = '/rms/w-locdstonghophocphisv';
   static const String gradesPath = '/srm/w-locdsdiemsinhvien';
   static const String receiptsPath = '/merchant/w-locdsphieubaohocphisinhvien';
+  static const String electronicInvoiceListPath = '/rms/w-locdshoadondientu';
+  static const String electronicInvoiceDownloadVnptPath =
+      '/rms/w-taihoadondientuvnpt';
 
   /// Các endpoint mở rộng trên portal.tnut.edu.vn (1 mục = 1 API).
   static const String newsPath = '/web/w-locdsthongbao';

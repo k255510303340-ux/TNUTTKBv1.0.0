@@ -1,9 +1,9 @@
 import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tnut_student_app/core/theme/liquid_glass.dart';
 
 class ElectronicInvoiceConfig {
   ElectronicInvoiceConfig._();
@@ -163,9 +163,26 @@ class ElectronicInvoiceDownloadResult {
 }
 
 class ElectronicInvoiceService {
-  const ElectronicInvoiceService(this.dio);
+  const ElectronicInvoiceService(
+    this.dio, {
+    String? listUrl,
+    String? downloadVnptUrl,
+  })  : _listUrl = listUrl,
+        _downloadVnptUrl = downloadVnptUrl;
 
   final Dio dio;
+  final String? _listUrl;
+  final String? _downloadVnptUrl;
+
+  String get listUrl =>
+      (_listUrl != null && _listUrl.trim().isNotEmpty)
+          ? _listUrl.trim()
+          : ElectronicInvoiceConfig.listUrl;
+
+  String get downloadVnptUrl =>
+      (_downloadVnptUrl != null && _downloadVnptUrl.trim().isNotEmpty)
+          ? _downloadVnptUrl.trim()
+          : ElectronicInvoiceConfig.downloadVnptUrl;
 
   Future<ElectronicInvoiceList> fetchInvoices({
     int hocKy = 0, // 0 = lấy tất cả các kỳ
@@ -175,7 +192,7 @@ class ElectronicInvoiceService {
   }) async {
     try {
       final response = await dio.post<dynamic>(
-        ElectronicInvoiceConfig.listUrl,
+        listUrl,
         data: <String, dynamic>{
           'filter': <String, dynamic>{
             'hoc_ky': hocKy,
@@ -186,7 +203,7 @@ class ElectronicInvoiceService {
               'limit': limit,
               'page': page,
             },
-            'ordering': >[
+            'ordering': [
               <String, dynamic>{'name': 'hoc_ky', 'order_type': 1},
               <String, dynamic>{'name': 'so_hoa_don', 'order_type': 0},
             ],
@@ -233,7 +250,8 @@ class ElectronicInvoiceService {
     if (first.totalPages <= 1) return first;
 
     final allItems = <ElectronicInvoiceItem>[...first.items];
-    final targetPages = first.totalPages > maxPages ? maxPages : first.totalPages;
+    final targetPages =
+        first.totalPages > maxPages ? maxPages : first.totalPages;
 
     for (var page = 2; page <= targetPages; page++) {
       final next = await fetchInvoices(
@@ -262,8 +280,7 @@ class ElectronicInvoiceService {
   ) async {
     final encodedId = Uri.encodeComponent(item.idPhieuThu);
     final encodedNote = Uri.encodeComponent(item.ghiChu);
-    final url =
-        '${ElectronicInvoiceConfig.downloadVnptUrl}?id_phieu_thu=$encodedId&ghi_chu=$encodedNote';
+    final url = '$downloadVnptUrl?id_phieu_thu=$encodedId&ghi_chu=$encodedNote';
 
     Response<List<int>> response;
     try {
@@ -276,8 +293,8 @@ class ElectronicInvoiceService {
       );
     } on DioException catch (e) {
       final status = e.response?.statusCode;
-      // Dự phòng nếu server IIS yêu cầu body/content-type cho POST
-      if (status == 411 || status == 415) {
+      // Dự phòng nếu server IIS yêu cầu body JSON cho POST
+      if (status == 400 || status == 411 || status == 415) {
         try {
           response = await dio.post<List<int>>(
             url,
@@ -327,7 +344,6 @@ class ElectronicInvoiceService {
     required String contentType,
     required int statusCode,
   }) {
-    // 1. Trả thẳng file PDF binary (chịu được trường hợp dính BOM/khoảng trắng đầu)
     final pdfOffset = _indexOfPdfHeader(bytes);
     if (pdfOffset >= 0 || contentType.contains('application/pdf')) {
       final cleanBytes = pdfOffset > 0 ? bytes.sublist(pdfOffset) : bytes;
@@ -340,13 +356,11 @@ class ElectronicInvoiceService {
       );
     }
 
-    // 2. Giải mã text để tự nhận diện JSON (base64/link), raw base64, URL hoặc HTML
     final rawText = utf8.decode(bytes, allowMalformed: true).trim();
     if (rawText.isEmpty) {
       throw Exception('Phản hồi hóa đơn rỗng.');
     }
 
-    // Trường hợp chuỗi nằm trong cặp ngoặc kép kiểu JSON string
     if (rawText.startsWith('"') && rawText.endsWith('"')) {
       try {
         final decoded = jsonDecode(rawText);
@@ -362,7 +376,6 @@ class ElectronicInvoiceService {
       } catch (_) {}
     }
 
-    // Trường hợp JSON object/array
     if (rawText.startsWith('{') || rawText.startsWith('[')) {
       try {
         final decoded = jsonDecode(rawText);
@@ -377,7 +390,6 @@ class ElectronicInvoiceService {
       } catch (_) {}
     }
 
-    // Trường hợp raw string là URL, Base64 PDF hoặc HTML
     final directParsed = _extractFromString(
       rawText,
       fileName: fileName,
@@ -386,7 +398,6 @@ class ElectronicInvoiceService {
     );
     if (directParsed != null) return directParsed;
 
-    // 3. Không khớp định dạng chuẩn -> trả raw để hiện khung xem nhanh + nút copy
     return ElectronicInvoiceDownloadResult(
       type: ElectronicInvoicePayloadType.unknown,
       fileName: fileName,
@@ -415,8 +426,8 @@ class ElectronicInvoiceService {
     }
 
     if (node is List) {
-      // Dự phòng trường hợp API trả mảng byte số nguyên
-      if (node.isNotEmpty && node.every((e) => e is int && e >= 0 && e <= 255)) {
+      if (node.isNotEmpty &&
+          node.every((e) => e is int && e >= 0 && e <= 255)) {
         final candidate = Uint8List.fromList(node.cast<int>());
         final offset = _indexOfPdfHeader(candidate);
         if (offset >= 0) {
@@ -646,6 +657,7 @@ class ElectronicInvoiceSection extends StatefulWidget {
   const ElectronicInvoiceSection({
     super.key,
     required this.service,
+    this.accentColor,
     this.onSavePdfBytes,
     this.onOpenLocalPdf,
     this.onOpenUrl,
@@ -655,6 +667,7 @@ class ElectronicInvoiceSection extends StatefulWidget {
   });
 
   final ElectronicInvoiceService service;
+  final Color? accentColor;
   final Future<SavedInvoiceResult> Function(Uint8List bytes, String fileName)?
       onSavePdfBytes;
   final Future<void> Function(String path)? onOpenLocalPdf;
@@ -681,4 +694,638 @@ class _ElectronicInvoiceSectionState extends State<ElectronicInvoiceSection> {
   }
 
   @override
-  void didUpdateWidget(covariant ElectronicInvoiceSection oldWidg
+  void didUpdateWidget(covariant ElectronicInvoiceSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger ||
+        oldWidget.service.listUrl != widget.service.listUrl) {
+      _loadInvoices();
+    }
+  }
+
+  Future<void> _loadInvoices() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final result = await widget.service.fetchAllInvoices();
+      if (!mounted) return;
+      setState(() {
+        _invoiceList = result;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _handleDownload(ElectronicInvoiceItem item) async {
+    final list = _invoiceList;
+    if (list == null) return;
+
+    if (!list.isVnpt) {
+      final provider = list.providerName.isEmpty
+          ? 'không xác định'
+          : list.providerName;
+      _showSnackBar(
+        'Hiện chưa hỗ trợ tải trực tiếp từ nhà cung cấp $provider.',
+        isError: true,
+      );
+      return;
+    }
+
+    final key = item.idPhieuThu.isNotEmpty ? item.idPhieuThu : item.soHoaDon;
+    if (_downloadingKeys.contains(key)) return;
+
+    setState(() => _downloadingKeys.add(key));
+    try {
+      final result = await widget.service.downloadVnptInvoice(item);
+      if (!mounted) return;
+
+      switch (result.type) {
+        case ElectronicInvoicePayloadType.pdf:
+          if (widget.onSavePdfBytes != null && result.pdfBytes != null) {
+            final saved = await widget.onSavePdfBytes!(
+              result.pdfBytes!,
+              result.fileName,
+            );
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Đã tải về: ${saved.displayLocation}'),
+                behavior: SnackBarBehavior.floating,
+                action: (widget.onOpenLocalPdf != null &&
+                        saved.openPath != null)
+                    ? SnackBarAction(
+                        label: 'Mở file',
+                        onPressed: () async {
+                          try {
+                            await widget.onOpenLocalPdf!(saved.openPath!);
+                          } catch (err) {
+                            _showSnackBar(
+                              err.toString().replaceFirst('Exception: ', ''),
+                              isError: true,
+                            );
+                          }
+                        },
+                      )
+                    : null,
+              ),
+            );
+          } else {
+            final kb =
+                ((result.pdfBytes?.length ?? 0) / 1024).toStringAsFixed(1);
+            await _showRawPreviewSheet(
+              title: 'Đã tải file PDF ($kb KB)',
+              subtitle:
+                  'File ${result.fileName} đã sẵn sàng. Gắn onSavePdfBytes để lưu về máy.',
+              contentType: result.contentType,
+              statusCode: result.statusCode,
+              rawText: 'Đã nhận ${result.pdfBytes?.length ?? 0} bytes PDF.',
+            );
+          }
+          break;
+        case ElectronicInvoicePayloadType.url:
+          final link = result.url ?? '';
+          if (widget.onOpenUrl != null && link.isNotEmpty) {
+            await widget.onOpenUrl!(link);
+          } else {
+            await _showRawPreviewSheet(
+              title: 'Liên kết hóa đơn điện tử',
+              subtitle: 'Chạm "Sao chép" hoặc gắn onOpenUrl để mở trình duyệt.',
+              contentType: result.contentType,
+              statusCode: result.statusCode,
+              rawText: link,
+            );
+          }
+          break;
+        case ElectronicInvoicePayloadType.html:
+          if (widget.onOpenHtml != null && result.rawText != null) {
+            await widget.onOpenHtml!(
+              result.rawText!,
+              result.fileName.replaceAll('.pdf', '.html'),
+            );
+          } else {
+            await _showRawPreviewSheet(
+              title: 'Phản hồi dạng HTML',
+              subtitle:
+                  'API trả về HTML thay vì PDF trực tiếp. Sao chép đoạn dưới để bổ sung parser.',
+              contentType: result.contentType,
+              statusCode: result.statusCode,
+              rawText: result.rawText ?? '',
+            );
+          }
+          break;
+        case ElectronicInvoicePayloadType.unknown:
+          await _showRawPreviewSheet(
+            title: 'Chưa nhận diện định dạng hóa đơn',
+            subtitle:
+                'Sao chép nội dung bên dưới để bổ sung parser đúng cho phản hồi này.',
+            contentType: result.contentType,
+            statusCode: result.statusCode,
+            rawText: result.rawText ?? '',
+          );
+          break;
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showSnackBar(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingKeys.remove(key));
+      }
+    }
+  }
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? const Color(0xFFB45309) : null,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _copyText(String value, String label) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    _showSnackBar('Đã sao chép $label.');
+  }
+
+  Future<void> _showRawPreviewSheet({
+    required String title,
+    required String subtitle,
+    required String contentType,
+    required int statusCode,
+    required String rawText,
+  }) async {
+    final preview =
+        rawText.length > 4000 ? '${rawText.substring(0, 4000)}\n...' : rawText;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = widget.accentColor ?? scheme.primary;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          child: LiquidGlassCard(
+            borderRadius: 26,
+            blur: 24,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'HTTP $statusCode • ${contentType.isEmpty ? 'không rõ content-type' : contentType}',
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        preview,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: const Text('Đóng'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: rawText),
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            _showSnackBar('Đã sao chép phản hồi.');
+                          },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Sao chép'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final accent = widget.accentColor ?? scheme.primary;
+    final list = _invoiceList;
+    final provider = list?.providerName ?? '';
+
+    return Padding(
+      padding: widget.margin,
+      child: LiquidGlassCard(
+        borderRadius: 24,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.receipt_long_rounded,
+                  color: accent,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Hóa đơn điện tử',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                if (list != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${list.items.length}',
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                if (provider.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      provider,
+                      style: TextStyle(
+                        color: accent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+                IconButton(
+                  onPressed: _loading ? null : _loadInvoices,
+                  tooltip: 'Tải lại',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    color: scheme.onSurfaceVariant,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 18),
+            _buildBody(scheme, accent),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(ColorScheme scheme, Color accent) {
+    if (_loading) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: accent,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Đang tải hóa đơn điện tử...',
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(
+              Icons.error_outline_rounded,
+              color: Color(0xFFD97706),
+              size: 28,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _loadInvoices,
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: const Text('Thử lại'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final items = _invoiceList?.items ?? const <ElectronicInvoiceItem>[];
+    if (items.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              Icons.inbox_rounded,
+              color: scheme.onSurfaceVariant,
+              size: 34,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Hiện chưa có hóa đơn điện tử nào.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 13.5,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (var i = 0; i < items.length; i++) ...<Widget>[
+          _buildInvoiceCard(items[i], scheme, accent),
+          if (i < items.length - 1) const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildInvoiceCard(
+    ElectronicInvoiceItem item,
+    ColorScheme scheme,
+    Color accent,
+  ) {
+    final key = item.idPhieuThu.isNotEmpty ? item.idPhieuThu : item.soHoaDon;
+    final isDownloading = _downloadingKeys.contains(key);
+    final title = item.ghiChu.trim().isEmpty ? 'Hóa đơn điện tử' : item.ghiChu;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.onSurfaceVariant.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.14),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                _formatVnd(item.tienPhieuThu),
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              if (item.hocKy > 0) ...<Widget>[
+                Text(
+                  'Kỳ thu: ${item.hocKy}',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12.5,
+                  ),
+                ),
+                Text(
+                  '  •  ',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+              Expanded(
+                child: Text(
+                  'Số HĐ: ${item.soHoaDon.isEmpty ? '—' : item.soHoaDon}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+              if (item.soHoaDon.isNotEmpty)
+                InkWell(
+                  onTap: () => _copyText(item.soHoaDon, 'số hóa đơn'),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.copy_rounded,
+                      size: 15,
+                      color: accent,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Lập HĐ: ${_formatDateTime(item.effectiveDate)}',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 40,
+            child: FilledButton.icon(
+              onPressed: isDownloading ? null : () => _handleDownload(item),
+              icon: isDownloading
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.download_rounded, size: 17),
+              label: Text(
+                isDownloading ? 'Đang tải về...' : 'Tải PDF',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: accent,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _formatVnd(double value) {
+    final isNegative = value < 0;
+    final digits = value.abs().round().toString();
+    final formatted = digits.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (_) => '.',
+    );
+    return '${isNegative ? '-' : ''}$formatted \u0111';
+  }
+
+  static String _formatDateTime(DateTime? dt) {
+    if (dt == null) return '\u2014';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.day)}/${two(dt.month)}/${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+}

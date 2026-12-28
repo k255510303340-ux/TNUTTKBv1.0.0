@@ -14,6 +14,8 @@ class ExtendedPortalRepository {
     required Dio dio,
   }) : _dio = dio;
 
+  Dio get dioClient => _dio;
+
   dynamic _decodeDynamic(dynamic raw) {
     if (raw is String && raw.trim().isNotEmpty) {
       try {
