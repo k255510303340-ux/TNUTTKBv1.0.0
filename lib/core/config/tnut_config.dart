@@ -34,7 +34,7 @@ class TnutConfig {
   static const String oneStopPath = '';
 
   /// Đổi thành 0 nếu trên web trường trạng thái 0 mới là Có mặt.
-  static const int attendancePresentStatusCode = 1;
+  static const int attendancePresentStatusCode = 0;
 
   static const Duration connectTimeout = Duration(seconds: 20);
   static const Duration receiveTimeout = Duration(seconds: 20);
