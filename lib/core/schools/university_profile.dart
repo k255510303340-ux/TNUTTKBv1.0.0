@@ -24,7 +24,6 @@ class PortalEndpoints {
   final String academicSummaryPath;
   final String curriculumPath;
   final String registrationPath;
-  final String trainingPointsPath;
   final String surveyPath;
   final String surveySemestersPath;
   final String receiptsPath;
@@ -43,7 +42,6 @@ class PortalEndpoints {
     this.academicSummaryPath = '',
     this.curriculumPath = '',
     this.registrationPath = '',
-    this.trainingPointsPath = '',
     this.surveyPath = '',
     this.surveySemestersPath = '',
     this.receiptsPath = '',
@@ -63,7 +61,6 @@ class PortalEndpoints {
     String? academicSummaryPath,
     String? curriculumPath,
     String? registrationPath,
-    String? trainingPointsPath,
     String? surveyPath,
     String? surveySemestersPath,
     String? receiptsPath,
@@ -82,7 +79,6 @@ class PortalEndpoints {
       academicSummaryPath: academicSummaryPath ?? this.academicSummaryPath,
       curriculumPath: curriculumPath ?? this.curriculumPath,
       registrationPath: registrationPath ?? this.registrationPath,
-      trainingPointsPath: trainingPointsPath ?? this.trainingPointsPath,
       surveyPath: surveyPath ?? this.surveyPath,
       surveySemestersPath: surveySemestersPath ?? this.surveySemestersPath,
       receiptsPath: receiptsPath ?? this.receiptsPath,
@@ -98,7 +94,6 @@ class PortalEndpoints {
       'academic_summary' => academicSummaryPath,
       'curriculum' => curriculumPath,
       'registration' => registrationPath,
-      'training_points' => trainingPointsPath,
       'survey' => surveyPath,
       'survey_semesters' => surveySemestersPath,
       'receipts' => receiptsPath,
@@ -116,7 +111,6 @@ class PortalEndpoints {
       'academic_summary' => copyWith(academicSummaryPath: clean),
       'curriculum' => copyWith(curriculumPath: clean),
       'registration' => copyWith(registrationPath: clean),
-      'training_points' => copyWith(trainingPointsPath: clean),
       'survey' => copyWith(surveyPath: clean),
       'survey_semesters' => copyWith(surveySemestersPath: clean),
       'receipts' => copyWith(receiptsPath: clean),
@@ -138,7 +132,6 @@ class PortalEndpoints {
         'academicSummaryPath': academicSummaryPath,
         'curriculumPath': curriculumPath,
         'registrationPath': registrationPath,
-        'trainingPointsPath': trainingPointsPath,
         'surveyPath': surveyPath,
         'surveySemestersPath': surveySemestersPath,
         'receiptsPath': receiptsPath,
@@ -159,7 +152,6 @@ class PortalEndpoints {
       academicSummaryPath: (json['academicSummaryPath'] ?? '').toString(),
       curriculumPath: (json['curriculumPath'] ?? '').toString(),
       registrationPath: (json['registrationPath'] ?? '').toString(),
-      trainingPointsPath: (json['trainingPointsPath'] ?? '').toString(),
       surveyPath: (json['surveyPath'] ?? '').toString(),
       surveySemestersPath: (json['surveySemestersPath'] ?? '').toString(),
       receiptsPath: (json['receiptsPath'] ?? '').toString(),
@@ -293,7 +285,6 @@ class SchoolRegistry {
       academicSummaryPath: TnutConfig.academicSummaryPath,
       curriculumPath: TnutConfig.curriculumPath,
       registrationPath: TnutConfig.registrationPath,
-      trainingPointsPath: TnutConfig.trainingPointsApiUrl,
       surveyPath: TnutConfig.surveyPath,
       surveySemestersPath: TnutConfig.surveySemestersPath,
       receiptsPath: TnutConfig.receiptsPath,

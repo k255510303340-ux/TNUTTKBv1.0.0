@@ -31,12 +31,6 @@ class TnutConfig {
   static const String surveyPath = '/zms/w-locdsformdanhgia';
   static const String attendancePath = '/schPlus/w-LocDuLieuSinhVienDiemDanh';
 
-  /// Máy chủ riêng của mục Điểm rèn luyện / Ngoại khóa.
-  static const String trainingPointsApiUrl =
-      'https://ngoaikhoaadmin.tnut.edu.vn/api/Page/GetAll';
-  static const String trainingPointsWebUrl =
-      'https://ngoaikhoa.tnut.edu.vn/sae/student/activity-planning/';
-
   static const String oneStopPath = '';
 
   /// Đổi thành 0 nếu trên web trường trạng thái 0 mới là Có mặt.

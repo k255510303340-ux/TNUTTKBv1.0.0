@@ -88,13 +88,12 @@ class PortalHubTab extends ConsumerWidget {
         hasNativeEndpoint: ep.pathForModule('registration').trim().isNotEmpty,
       ),
       _HubFeature(
-        id: 'training_points',
-        title: 'Điểm rèn luyện',
-        subtitle: subFor('training_points'),
-        icon: Icons.stars_outlined,
+        id: 'attendance',
+        title: 'Kết quả điểm danh',
+        subtitle: subFor('attendance'),
+        icon: Icons.fact_check_outlined,
         color: const Color(0xFF16A34A),
-        hasNativeEndpoint:
-            ep.pathForModule('training_points').trim().isNotEmpty,
+        hasNativeEndpoint: ep.pathForModule('attendance').trim().isNotEmpty,
       ),
       _HubFeature(
         id: 'survey',

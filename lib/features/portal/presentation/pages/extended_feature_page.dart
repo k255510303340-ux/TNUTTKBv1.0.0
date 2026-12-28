@@ -16,7 +16,6 @@ enum _ExtendedModuleKind {
   academicSummary('academic_summary', 'Thống kê học tập'),
   curriculum('curriculum', 'Chương trình đào tạo'),
   registration('registration', 'Đăng ký học phần'),
-  trainingPoints('training_points', 'Điểm rèn luyện'),
   survey('survey', 'Khảo sát đánh giá'),
   receipts('receipts', 'Phiếu báo & Nộp học phí'),
   attendance('attendance', 'Kết quả điểm danh'),
@@ -34,7 +33,6 @@ enum _ExtendedModuleKind {
       'academic_summary' => _ExtendedModuleKind.academicSummary,
       'curriculum' => _ExtendedModuleKind.curriculum,
       'registration' => _ExtendedModuleKind.registration,
-      'training_points' => _ExtendedModuleKind.trainingPoints,
       'survey' => _ExtendedModuleKind.survey,
       'receipts' => _ExtendedModuleKind.receipts,
       'attendance' => _ExtendedModuleKind.attendance,
@@ -162,8 +160,6 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
       // Trong switch (_module):
       _ExtendedModuleKind.registration =>
         _loadRegistrationPayload(repo, school),
-      _ExtendedModuleKind.trainingPoints =>
-        repo.fetchExternalTrainingPages(school),
       _ExtendedModuleKind.survey => _loadSurveyPayload(
           repo,
           school,
@@ -254,8 +250,6 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
     final target = (customUrl != null && customUrl.trim().isNotEmpty)
         ? customUrl.trim()
         : switch (_module) {
-            _ExtendedModuleKind.trainingPoints =>
-              TnutConfig.trainingPointsWebUrl,
             _ExtendedModuleKind.registration =>
               '${school.normalizedBaseUrl}/#/dangkymonhoc',
             _ => school.normalizedBaseUrl,
@@ -1031,11 +1025,6 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
           context,
           school,
           data as _RegistrationPayload,
-        ),
-      _ExtendedModuleKind.trainingPoints => _buildTrainingPointsView(
-          context,
-          school,
-          data as List<ExternalTrainingItem>,
         ),
       _ExtendedModuleKind.survey =>
         _buildSurveyView(context, school, data as _SurveyPayload),
@@ -2151,108 +2140,6 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
           ],
         ],
       ),
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // 5. ĐIỂM RÈN LUYỆN / NGOẠI KHÓA (ngoaikhoaadmin.tnut.edu.vn)
-  // -------------------------------------------------------------------------
-
-  Widget _buildTrainingPointsView(
-    BuildContext context,
-    UniversityProfile school,
-    List<ExternalTrainingItem> items,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final apiUrl = school.endpoints.pathForModule('training_points');
-
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-      children: [
-        _buildInfoBanner(
-          context,
-          icon: Icons.public_rounded,
-          color: school.accentColor,
-          text:
-              'Nguồn ngoại khóa riêng (ngoaikhoaadmin.tnut.edu.vn) • ${items.length} mục.',
-        ),
-        const SizedBox(height: 12),
-        if (items.isEmpty)
-          _buildEmptyCard(context, 'Chưa có dữ liệu hoạt động / rèn luyện.')
-        else
-          for (final item in items)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: LiquidGlassCard(
-                borderRadius: 20,
-                padding: const EdgeInsets.all(14),
-                onTap: () {
-                  final resolved = _resolveExternalUrl(item.url, apiUrl);
-                  if (resolved.isNotEmpty) {
-                    _openWebPortal(
-                      school,
-                      customUrl: resolved,
-                      title: item.title,
-                    );
-                  } else {
-                    _showRawDetailSheet(
-                      context,
-                      school,
-                      item.title,
-                      item.raw,
-                    );
-                  }
-                },
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.title,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14.5,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                    if (item.summary.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        item.summary,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.4,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    if (item.createdAt.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        item.createdAt,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: school.accentColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-      ],
     );
   }
 

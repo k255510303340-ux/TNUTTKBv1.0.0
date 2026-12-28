@@ -399,26 +399,6 @@ class ExtendedPortalRepository {
     );
     return AttendanceResponse.fromResponse(_toMap(res.data));
   }
-
-  /// Máy chủ riêng ngoaikhoaadmin.tnut.edu.vn: thử GET trước, 405 thì gọi POST.
-  Future<List<ExternalTrainingItem>> fetchExternalTrainingPages(
-    UniversityProfile school,
-  ) async {
-    final url = _requireUrl(school, 'training_points');
-    try {
-      final res = await _externalDio.get<dynamic>(url);
-      return ExternalTrainingItem.listFromDynamic(_decodeDynamic(res.data));
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 405) {
-        final res = await _externalDio.post<dynamic>(
-          url,
-          data: const <String, dynamic>{},
-        );
-        return ExternalTrainingItem.listFromDynamic(_decodeDynamic(res.data));
-      }
-      rethrow;
-    }
-  }
 }
 
 Future<PortalEnrollResult> enrollOrCancelCourse(
