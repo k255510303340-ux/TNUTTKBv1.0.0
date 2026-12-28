@@ -2,10 +2,20 @@ name: Build iOS Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Chọn nhãn runner macOS'
+        required: true
+        type: choice
+        default: 'macos-15-intel'
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     steps:
       - name: Checkout code
         env:
