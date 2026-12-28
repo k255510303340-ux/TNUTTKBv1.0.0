@@ -101,8 +101,20 @@ jobs:
             echo "Release $TAG đã tồn tại, cập nhật lại file APK..."
             gh release upload "$TAG" "$SAFE_NAME" --repo "${{ github.repository }}" --clobber
           else
+            AUTH_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+            if [ -z "$(git ls-remote --tags "$AUTH_URL" "refs/tags/$TAG")" ]; then
+              git tag -f "$TAG" HEAD
+              git push "$AUTH_URL" "refs/tags/$TAG"
+            fi
             gh release create "$TAG" "$SAFE_NAME" \
               --repo "${{ github.repository }}" \
+              --title "TNUTTKB $TAG" \
+              --notes "$RELEASE_NOTES" \
+              --verify-tag \
+              --latest || \
+            gh release create "$TAG" "$SAFE_NAME" \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.ref_name }}" \
               --title "TNUTTKB $TAG" \
               --notes "$RELEASE_NOTES" \
               --latest
