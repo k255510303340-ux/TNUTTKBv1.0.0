@@ -92,34 +92,54 @@ jobs:
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk "$SAFE_NAME"
 
+      - name: Lưu bản APK dự phòng (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tnuttkb-android-apk
+          path: ${{ env.SAFE_NAME }}
+          if-no-files-found: error
+
       - name: Đăng APK lên GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ inputs.notes || 'Cập nhật phiên bản mới' }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG đã tồn tại, cập nhật lại file APK..."
-            gh release upload "$TAG" "$SAFE_NAME" --repo "${{ github.repository }}" --clobber
-          else
-            AUTH_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-            if [ -z "$(git ls-remote --tags "$AUTH_URL" "refs/tags/$TAG")" ]; then
-              git tag -f "$TAG" HEAD
-              git push "$AUTH_URL" "refs/tags/$TAG"
-            fi
+            gh release upload "$TAG" "$SAFE_NAME" --repo "$REPO" --clobber
+          elif [ "$REF_TYPE" = "tag" ]; then
             gh release create "$TAG" "$SAFE_NAME" \
-              --repo "${{ github.repository }}" \
+              --repo "$REPO" \
               --title "TNUTTKB $TAG" \
               --notes "$RELEASE_NOTES" \
               --verify-tag \
-              --latest || \
-            gh release create "$TAG" "$SAFE_NAME" \
-              --repo "${{ github.repository }}" \
-              --target "${{ github.ref_name }}" \
+              --latest
+          else
+            TARGET="$REF_NAME"
+            echo "Tạo Release $TAG trỏ vào nhánh $TARGET..."
+            if ! gh release create "$TAG" "$SAFE_NAME" \
+              --repo "$REPO" \
+              --target "$TARGET" \
               --title "TNUTTKB $TAG" \
               --notes "$RELEASE_NOTES" \
-              --latest
+              --latest; then
+              echo "Thử tạo tag $TAG qua GitHub API rồi gắn Release..."
+              gh api -X POST "repos/$REPO/git/refs" \
+                -f ref="refs/tags/$TAG" \
+                -f sha="$COMMIT_SHA" || true
+              gh release create "$TAG" "$SAFE_NAME" \
+                --repo "$REPO" \
+                --title "TNUTTKB $TAG" \
+                --notes "$RELEASE_NOTES" \
+                --verify-tag \
+                --latest
+            fi
           fi
-          echo "Đã phát hành xong: https://github.com/${{ github.repository }}/releases/tag/$TAG"
+          echo "Đã phát hành xong: https://github.com/$REPO/releases/tag/$TAG"
 
       - name: Dọn file keystore tạm
         if: always()
