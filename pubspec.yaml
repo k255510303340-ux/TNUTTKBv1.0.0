@@ -1,7 +1,7 @@
 name: tnut_student_app
 description: "Ung dung sinh vien TNUT (portal.tnut.edu.vn) - Flutter Android & iOS."
 publish_to: 'none'
-version: 1.0.2
+version: 1.0.3
 
 flutter_launcher_icons:
   android: true

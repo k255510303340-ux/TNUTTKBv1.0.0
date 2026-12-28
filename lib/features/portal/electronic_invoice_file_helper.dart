@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -16,16 +17,13 @@ class ElectronicInvoiceFileHelper {
     Uint8List bytes,
     String fileName,
   ) async {
-    final safeName = fileName.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
-    final finalName =
-        safeName.toLowerCase().endsWith('.pdf') ? safeName : '$safeName.pdf';
+    if (bytes.isEmpty) {
+      throw Exception('Dữ liệu hóa đơn PDF rỗng.');
+    }
+
+    final finalName = _sanitizePdfFileName(fileName);
 
     if (Platform.isAndroid) {
-      // Lưu thêm bản tạm để nút "Mở file" trên SnackBar mở được trực tiếp
-      final tempDir = await getTemporaryDirectory();
-      final tempFile = File('${tempDir.path}/$finalName');
-      await tempFile.writeAsBytes(bytes, flush: true);
-
       try {
         final savedLocation = await _channel.invokeMethod<String>(
           'saveToDownloads',
@@ -35,15 +33,34 @@ class ElectronicInvoiceFileHelper {
             'mimeType': 'application/pdf',
           },
         );
-        if (savedLocation != null && savedLocation.isNotEmpty) {
-          return SavedInvoiceResult(
-            displayLocation: savedLocation,
-            openPath: tempFile.path,
-          );
+        if (savedLocation == null || savedLocation.isEmpty) {
+          throw Exception('Không lưu được hóa đơn vào thư mục Tải xuống.');
         }
+
+        // Tạo bản tạm để nút "Mở file" trên SnackBar mở trực tiếp được
+        String? openPath;
+        try {
+          final tempDir = await getTemporaryDirectory();
+          if (!await tempDir.exists()) {
+            await tempDir.create(recursive: true);
+          }
+          final tempFile = File('${tempDir.path}/$finalName');
+          await tempFile.writeAsBytes(bytes, flush: true);
+          openPath = tempFile.path;
+        } catch (_) {
+          openPath = null;
+        }
+
+        return SavedInvoiceResult(
+          displayLocation: savedLocation,
+          openPath: openPath,
+        );
       } on MissingPluginException {
         // Phòng trường hợp chưa cập nhật MainActivity.kt
         final docsDir = await getApplicationDocumentsDirectory();
+        if (!await docsDir.exists()) {
+          await docsDir.create(recursive: true);
+        }
         final fallbackFile = File('${docsDir.path}/$finalName');
         await fallbackFile.writeAsBytes(bytes, flush: true);
         return SavedInvoiceResult(
@@ -53,36 +70,59 @@ class ElectronicInvoiceFileHelper {
       } on PlatformException catch (e) {
         throw Exception(e.message ?? 'Không lưu được hóa đơn vào Tải xuống.');
       }
-
-      throw Exception('Không lưu được hóa đơn vào thư mục Tải xuống.');
     }
 
     // iOS & nền tảng khác: lưu vào Documents để giữ vĩnh viễn và hiện trong app Tệp
     final docsDir = await getApplicationDocumentsDirectory();
+    if (!await docsDir.exists()) {
+      await docsDir.create(recursive: true);
+    }
     final file = File('${docsDir.path}/$finalName');
     await file.writeAsBytes(bytes, flush: true);
 
     return SavedInvoiceResult(
-      displayLocation:
-          Platform.isIOS ? 'Tệp → Trên iPhone của tôi ($finalName)' : file.path,
+      displayLocation: Platform.isIOS
+          ? 'Tệp → Trên iPhone của tôi → TNUTTKB/$finalName'
+          : file.path,
       openPath: file.path,
     );
   }
 
   static Future<void> openLocalPdf(String path) async {
-    final result = await OpenFilex.open(path, type: 'application/pdf');
-    if (result.type != ResultType.done) {
-      throw Exception(
-        result.message.isNotEmpty
-            ? 'Không mở được file PDF: ${result.message}'
-            : 'Không tìm thấy ứng dụng đọc PDF trên thiết bị.',
-      );
+    final cleanPath = path.trim();
+    if (cleanPath.isEmpty || !await File(cleanPath).exists()) {
+      throw Exception('Không tìm thấy file hóa đơn PDF trên thiết bị.');
+    }
+
+    final result = await OpenFilex.open(
+      cleanPath,
+      type: 'application/pdf',
+      uti: Platform.isIOS ? 'com.adobe.pdf' : null,
+    );
+
+    switch (result.type) {
+      case ResultType.done:
+        return;
+      case ResultType.fileNotFound:
+        throw Exception('Không tìm thấy file hóa đơn PDF trên thiết bị.');
+      case ResultType.noAppToOpen:
+        throw Exception('Không tìm thấy ứng dụng đọc PDF trên thiết bị.');
+      case ResultType.permissionDenied:
+        throw Exception('Ứng dụng không có quyền mở file PDF này.');
+      case ResultType.error:
+        throw Exception(
+          result.message.trim().isNotEmpty
+              ? 'Không mở được file PDF: ${result.message.trim()}'
+              : 'Không mở được file PDF trên thiết bị.',
+        );
     }
   }
 
   static Future<void> openUrl(String rawUrl) async {
     final uri = Uri.tryParse(rawUrl.trim());
-    if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) {
+    if (uri == null ||
+        (!uri.isScheme('http') && !uri.isScheme('https')) ||
+        uri.host.isEmpty) {
       throw Exception('Liên kết hóa đơn không hợp lệ.');
     }
 
@@ -90,5 +130,23 @@ class ElectronicInvoiceFileHelper {
     if (!launched) {
       throw Exception('Không thể mở liên kết hóa đơn trên trình duyệt.');
     }
+  }
+
+  static String _sanitizePdfFileName(String rawName) {
+    final base = rawName.trim().split(RegExp(r'[/\\]')).last;
+    var safe = base.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
+    safe = safe.replaceAll(RegExp(r'_+'), '_');
+    safe = safe.replaceAll(RegExp(r'^\.+'), '');
+    if (safe.toLowerCase().endsWith('.pdf')) {
+      safe = safe.substring(0, safe.length - 4);
+    }
+    safe = safe.replaceAll(RegExp(r'^[._-]+|[._-]+$'), '');
+    if (safe.isEmpty) {
+      safe = 'hoa_don_dien_tu';
+    }
+    if (safe.length > 120) {
+      safe = safe.substring(0, 120);
+    }
+    return '$safe.pdf';
   }
 }
