@@ -28,6 +28,7 @@ class ScheduleReminderService {
           priority: Priority.high,
           icon: '@mipmap/ic_launcher',
         ),
+        iOS: DarwinNotificationDetails(),
       );
 
   Future<void> init() async {
@@ -36,7 +37,15 @@ class ScheduleReminderService {
     tz.setLocalLocation(tz.getLocation('Asia/Ho_Chi_Minh'));
 
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidInit);
+    const iosInit = DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
+    const initSettings = InitializationSettings(
+      android: androidInit,
+      iOS: iosInit,
+    );
     await _plugin.initialize(settings: initSettings);
     _initialized = true;
   }
@@ -44,11 +53,26 @@ class ScheduleReminderService {
   Future<bool> requestNotificationPermission() async {
     if (kIsWeb) return false;
     await init();
+
     final android = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
-    if (android == null) return true;
-    final granted = await android.requestNotificationsPermission();
-    return granted ?? true;
+    if (android != null) {
+      final granted = await android.requestNotificationsPermission();
+      return granted ?? true;
+    }
+
+    final ios = _plugin.resolvePlatformSpecificImplementation<
+        IOSFlutterLocalNotificationsPlugin>();
+    if (ios != null) {
+      final granted = await ios.requestPermissions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      return granted ?? false;
+    }
+
+    return true;
   }
 
   Future<AndroidScheduleMode> _resolveScheduleMode() async {

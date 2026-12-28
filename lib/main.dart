@@ -17,8 +17,11 @@ const String _kThemeModeKey = 'app_theme_mode';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await ScheduleReminderService.instance.init();
-
+  try {
+    await ScheduleReminderService.instance.init();
+  } catch (e, st) {
+    debugPrint('Init notifications error: $e\n$st');
+  }
   // Đọc trạng thái Sáng/Tối đã lưu trước khi dựng giao diện (tránh nháy sáng)
   final prefs = await SharedPreferences.getInstance();
   final savedTheme = prefs.getString(_kThemeModeKey);
