@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +15,7 @@ class ScheduleReminderService {
   static const _channelDesc =
       'Thông báo trước giờ vào lớp theo thời khóa biểu TNUT';
 
-  final FlutterLocalNotificationsPlugin _plugin =
+  late final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
@@ -30,7 +31,7 @@ class ScheduleReminderService {
       );
 
   Future<void> init() async {
-    if (_initialized) return;
+    if (kIsWeb || _initialized) return;
     tz.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Ho_Chi_Minh'));
 
@@ -41,6 +42,7 @@ class ScheduleReminderService {
   }
 
   Future<bool> requestNotificationPermission() async {
+    if (kIsWeb) return false;
     await init();
     final android = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -65,11 +67,13 @@ class ScheduleReminderService {
   }
 
   Future<void> cancelAll() async {
+    if (kIsWeb) return;
     await init();
     await _plugin.cancelAll();
   }
 
   Future<void> showTestNotification({required int minutesBefore}) async {
+    if (kIsWeb) return;
     await init();
     await requestNotificationPermission();
     await _plugin.show(
@@ -85,6 +89,7 @@ class ScheduleReminderService {
     required int minutesBefore,
     int horizonDays = 14,
   }) async {
+    if (kIsWeb) return 0;
     await init();
     await _plugin.cancelAll();
 
@@ -183,6 +188,7 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
   }
 
   Future<void> _load() async {
+    if (kIsWeb) return;
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(_keyEnabled) ?? false;
     final minutes = prefs.getInt(_keyMinutes) ?? 30;
@@ -191,6 +197,7 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
   }
 
   Future<String> setEnabled(bool enabled, List<ScheduleItem> items) async {
+    if (kIsWeb) return 'Nhắc lịch học nền chưa hỗ trợ trên bản Web/PWA.';
     final prefs = await SharedPreferences.getInstance();
 
     if (!enabled) {
@@ -225,6 +232,7 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
     int minutes,
     List<ScheduleItem> items,
   ) async {
+    if (kIsWeb) return 'Nhắc lịch học nền chưa hỗ trợ trên bản Web/PWA.';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyMinutes, minutes);
     state = state.copyWith(minutesBefore: minutes);
@@ -244,7 +252,7 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
   }
 
   Future<void> syncIfEnabled(List<ScheduleItem> items) async {
-    if (!state.enabled) return;
+    if (kIsWeb || !state.enabled) return;
     final count = await ScheduleReminderService.instance.scheduleUpcoming(
       items,
       minutesBefore: state.minutesBefore,

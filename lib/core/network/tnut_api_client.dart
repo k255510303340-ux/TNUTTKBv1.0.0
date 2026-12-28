@@ -88,6 +88,11 @@ class TnutException implements Exception {
 class TnutApiClient {
   static const String _retryExtraKey = '_retried_after_relogin';
   static const Duration _proactiveSkipWindow = Duration(seconds: 15);
+  static const String _webProxyBaseUrl = String.fromEnvironment(
+    'TNUT_PROXY_URL',
+    defaultValue: 'https://tnut-api-proxy.tnuttkb.workers.dev',
+  );
+  static const String _tnutPortalHost = 'portal.tnut.edu.vn';
 
   final SecureStorage storage;
   final CookieJar cookieJar;
@@ -117,7 +122,9 @@ class TnutApiClient {
       ),
     );
 
-    dio.interceptors.add(CookieManager(this.cookieJar));
+    if (!kIsWeb) {
+      dio.interceptors.add(CookieManager(this.cookieJar));
+    }
 
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -127,7 +134,9 @@ class TnutApiClient {
 
           final isAbsolute = options.path.startsWith('http://') ||
               options.path.startsWith('https://');
-          if (!isAbsolute) {
+          if (isAbsolute) {
+            options.path = _rewriteAbsoluteUrlForWeb(options.path);
+          } else {
             options.baseUrl = currentBase;
           }
 
@@ -257,9 +266,32 @@ class TnutApiClient {
     }
   }
 
+  String get _normalizedWebProxy =>
+      _webProxyBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+
   String _normalizeBaseUrl(String? raw) {
     final clean = (raw ?? '').trim().replaceAll(RegExp(r'/+$'), '');
-    return clean.isEmpty ? TnutConfig.baseUrl : clean;
+    final resolved = clean.isEmpty ? TnutConfig.baseUrl : clean;
+    if (kIsWeb) {
+      final proxy = _normalizedWebProxy;
+      final host = Uri.tryParse(resolved)?.host.toLowerCase();
+      if (proxy.isNotEmpty && host == _tnutPortalHost) {
+        return proxy;
+      }
+    }
+    return resolved;
+  }
+
+  String _rewriteAbsoluteUrlForWeb(String rawUrl) {
+    if (!kIsWeb) return rawUrl;
+    final proxy = _normalizedWebProxy;
+    if (proxy.isEmpty) return rawUrl;
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || !uri.hasScheme) return rawUrl;
+    if (uri.host.toLowerCase() != _tnutPortalHost) return rawUrl;
+    final query = uri.hasQuery ? '?${uri.query}' : '';
+    final fragment = uri.hasFragment ? '#${uri.fragment}' : '';
+    return '$proxy${uri.path}$query$fragment';
   }
 
   bool _isAuthPath(RequestOptions req) {
@@ -408,6 +440,8 @@ class TnutApiClient {
     _lastReloginOkAt = null;
     await storage.delete(StorageKeys.accessToken);
     await storage.delete(StorageKeys.isDemoMode);
-    await cookieJar.deleteAll();
+    if (!kIsWeb) {
+      await cookieJar.deleteAll();
+    }
   }
 }
