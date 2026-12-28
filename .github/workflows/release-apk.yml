@@ -80,7 +80,7 @@ jobs:
             TAG="$EXPECTED_TAG"
           fi
 
-          SAFE_NAME="tnuttkb-v$(echo "$VERSION" | tr '+' '-b').apk"
+          SAFE_NAME="TNUTTKB-v${VERSION%%+*}.apk"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "SAFE_NAME=$SAFE_NAME" >> "$GITHUB_ENV"
