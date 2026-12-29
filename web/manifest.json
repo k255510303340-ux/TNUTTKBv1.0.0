@@ -5,7 +5,7 @@
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
-    "background_color": "#F8FAFC",
+    "background_color": "#FFFFFF",
     "theme_color": "#2563EB",
     "description": "Thời khóa biểu, lịch thi và cổng sinh viên TNUT",
     "orientation": "portrait-primary",

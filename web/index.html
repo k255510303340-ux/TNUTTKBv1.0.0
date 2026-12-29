@@ -17,13 +17,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="TNUT TKB">
-  <link rel="apple-touch-icon" href="icons/Icon-512.png">
+  <link rel="apple-touch-icon" href="icons/Icon-512.png?v=1.0.4">
 
   <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/png" href="favicon.png?v=1.0.4"/>
 
   <title>TNUT TKB</title>
-  <link rel="manifest" href="manifest.json">
+  <link rel="manifest" href="manifest.json?v=1.0.4">
 
   <style>
     html, body {
@@ -40,6 +40,181 @@
   </style>
 </head>
 <body>
+    <script>
+    (function () {
+      const SW_URL = '/push-sw.js';
+      const SW_SCOPE = '/push-sw/';
+
+      function isSupported() {
+        return (
+          typeof window !== 'undefined' &&
+          'serviceWorker' in navigator &&
+          'PushManager' in window &&
+          'Notification' in window
+        );
+      }
+
+      function isIosNonStandalone() {
+        if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+        const ua = navigator.userAgent || '';
+        const isIos =
+          /iPhone|iPad|iPod/i.test(ua) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (!isIos) return false;
+        const standalone =
+          window.navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        return !standalone;
+      }
+
+      function getPermission() {
+        if (!isSupported()) return 'unsupported';
+        try {
+          return Notification.permission || 'default';
+        } catch (_) {
+          return 'unsupported';
+        }
+      }
+
+      async function requestPermission() {
+        if (!isSupported()) return 'unsupported';
+        try {
+          const res = await Notification.requestPermission();
+          return res || getPermission();
+        } catch (_) {
+          return getPermission();
+        }
+      }
+
+      function urlBase64ToUint8Array(base64String) {
+        const clean = String(base64String || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+        const padding = '='.repeat((4 - (clean.length % 4)) % 4);
+        const raw = atob(clean + padding);
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) {
+          out[i] = raw.charCodeAt(i);
+        }
+        return out;
+      }
+
+      function keysEqual(aBuf, bArr) {
+        if (!aBuf) return false;
+        const a = new Uint8Array(aBuf);
+        if (a.length !== bArr.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== bArr[i]) return false;
+        }
+        return true;
+      }
+
+      function waitForActive(reg) {
+        if (reg.active) return Promise.resolve(reg);
+        const worker = reg.installing || reg.waiting;
+        if (!worker) return Promise.resolve(reg);
+        return new Promise(function (resolve, reject) {
+          const timer = setTimeout(function () {
+            reject(new Error('Service worker kích hoạt quá thời gian chờ.'));
+          }, 10000);
+          function onState() {
+            if (worker.state === 'activated' && reg.active) {
+              clearTimeout(timer);
+              worker.removeEventListener('statechange', onState);
+              resolve(reg);
+            } else if (worker.state === 'redundant') {
+              clearTimeout(timer);
+              worker.removeEventListener('statechange', onState);
+              reject(new Error('Service worker push-sw.js bị lỗi.'));
+            }
+          }
+          worker.addEventListener('statechange', onState);
+          if (worker.state === 'activated' && reg.active) {
+            onState();
+          }
+        });
+      }
+
+      async function getPushRegistration() {
+        const reg = await navigator.serviceWorker.register(SW_URL, {
+          scope: SW_SCOPE,
+          updateViaCache: 'none',
+        });
+        return waitForActive(reg);
+      }
+
+      async function getExistingSubscriptionJson() {
+        if (!isSupported()) return '';
+        try {
+          const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
+          if (!reg) return '';
+          const sub = await reg.pushManager.getSubscription();
+          return sub ? JSON.stringify(sub.toJSON()) : '';
+        } catch (_) {
+          return '';
+        }
+      }
+
+      async function subscribeJson(vapidPublicKey) {
+        try {
+          if (isIosNonStandalone()) {
+            return JSON.stringify({
+              ok: false,
+              error: 'Trên iPhone/iPad cần Thêm vào màn hình chính rồi mở từ biểu tượng.',
+            });
+          }
+          if (!isSupported()) {
+            return JSON.stringify({ ok: false, error: 'Trình duyệt không hỗ trợ Web Push.' });
+          }
+          if (getPermission() !== 'granted') {
+            return JSON.stringify({ ok: false, error: 'Chưa được cấp quyền Thông báo.' });
+          }
+          const appKey = urlBase64ToUint8Array(vapidPublicKey);
+          const reg = await getPushRegistration();
+          let sub = await reg.pushManager.getSubscription();
+          if (sub && !keysEqual(sub.options && sub.options.applicationServerKey, appKey)) {
+            await sub.unsubscribe();
+            sub = null;
+          }
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: appKey,
+            });
+          }
+          return JSON.stringify({ ok: true, subscription: sub.toJSON() });
+        } catch (err) {
+          return JSON.stringify({
+            ok: false,
+            error: err && err.message ? err.message : String(err),
+          });
+        }
+      }
+
+      async function unsubscribe() {
+        if (!isSupported()) return '';
+        try {
+          const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
+          if (!reg) return '';
+          const sub = await reg.pushManager.getSubscription();
+          if (!sub) return '';
+          const endpoint = sub.endpoint || '';
+          await sub.unsubscribe();
+          return endpoint;
+        } catch (_) {
+          return '';
+        }
+      }
+
+      window.tnutPush = {
+        isSupported: isSupported,
+        isIosNonStandalone: isIosNonStandalone,
+        getPermission: getPermission,
+        requestPermission: requestPermission,
+        getExistingSubscriptionJson: getExistingSubscriptionJson,
+        subscribeJson: subscribeJson,
+        unsubscribe: unsubscribe,
+      };
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -1,10 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:tnut_student_app/features/portal/domain/tnut_models.dart';
+
+import 'web_notification_bridge_stub.dart'
+    if (dart.library.js_interop) 'web_notification_bridge_web.dart';
 
 class ScheduleReminderService {
   ScheduleReminderService._();
@@ -14,6 +21,14 @@ class ScheduleReminderService {
   static const _channelName = 'Nhắc lịch học TNUT';
   static const _channelDesc =
       'Thông báo trước giờ vào lớp theo thời khóa biểu TNUT';
+
+  static const String _webProxyBaseUrl = String.fromEnvironment(
+    'TNUT_PROXY_URL',
+    defaultValue: 'https://tnut-api-proxy.tnuttkb.workers.dev',
+  );
+
+  String get _normalizedProxy =>
+      _webProxyBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
   late final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -32,7 +47,12 @@ class ScheduleReminderService {
       );
 
   Future<void> init() async {
-    if (kIsWeb || _initialized) return;
+    if (_initialized) return;
+    if (kIsWeb) {
+      _initialized = true;
+      return;
+    }
+
     tz.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Ho_Chi_Minh'));
 
@@ -51,7 +71,15 @@ class ScheduleReminderService {
   }
 
   Future<bool> requestNotificationPermission() async {
-    if (kIsWeb) return false;
+    if (kIsWeb) {
+      if (!WebNotificationBridge.isSupported) return false;
+      final current = WebNotificationBridge.permission;
+      if (current == 'granted') return true;
+      if (current == 'denied') return false;
+      final result = await WebNotificationBridge.requestPermission();
+      return result == 'granted';
+    }
+
     await init();
 
     final android = _plugin.resolvePlatformSpecificImplementation<
@@ -75,6 +103,29 @@ class ScheduleReminderService {
     return true;
   }
 
+  Future<String> _fetchVapidPublicKey() async {
+    final uri = Uri.parse('$_normalizedProxy/push/public-key');
+    final res = await http.get(uri).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) {
+      throw Exception('Không lấy được VAPID key (${res.statusCode}).');
+    }
+    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+    final key = decoded['publicKey']?.toString().trim() ?? '';
+    if (key.isEmpty) {
+      throw Exception('Server chưa cấu hình VAPID_PUBLIC_KEY.');
+    }
+    return key;
+  }
+
+  Future<Map<String, dynamic>> ensureWebPushSubscribed() async {
+    final vapidKey = await _fetchVapidPublicKey();
+    final subResult = await WebNotificationBridge.subscribeJson(vapidKey);
+    if (subResult.subscriptionJson == null) {
+      throw Exception(subResult.error ?? 'Không đăng ký được Web Push.');
+    }
+    return jsonDecode(subResult.subscriptionJson!) as Map<String, dynamic>;
+  }
+
   Future<AndroidScheduleMode> _resolveScheduleMode() async {
     final android = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -90,14 +141,111 @@ class ScheduleReminderService {
         : AndroidScheduleMode.inexactAllowWhileIdle;
   }
 
+  String _reminderKey(ScheduleItem item, DateTime startDt) {
+    return '${startDt.toIso8601String()}|${item.subjectCode}|${item.subjectName}|${item.room}';
+  }
+
+  ({String title, String body}) _buildPayload(
+    ScheduleItem item,
+    DateTime startDt,
+  ) {
+    final hh = startDt.hour.toString().padLeft(2, '0');
+    final mm = startDt.minute.toString().padLeft(2, '0');
+    final timeRange = item.resolvedTimeRange;
+    final timePart = timeRange.isNotEmpty ? ' ($timeRange)' : '';
+    return (
+      title: 'Sắp vào học ($hh:$mm): ${item.subjectName}',
+      body: 'Phòng ${item.room} • ${item.periods}$timePart',
+    );
+  }
+
+  List<_PlannedReminder> _collectUpcoming(
+    List<ScheduleItem> items, {
+    required int minutesBefore,
+    required int horizonDays,
+  }) {
+    final now = DateTime.now();
+    final limit = now.add(Duration(days: horizonDays));
+    final seen = <String>{};
+    final upcoming = <_PlannedReminder>[];
+
+    for (final item in items) {
+      final startDt = item.resolvedStartDateTime;
+      if (startDt == null) continue;
+
+      final triggerDt = startDt.subtract(Duration(minutes: minutesBefore));
+      if (!triggerDt.isAfter(now) || startDt.isAfter(limit)) continue;
+
+      final key = _reminderKey(item, startDt);
+      if (seen.add(key)) {
+        upcoming.add(_PlannedReminder(
+          item: item,
+          startDt: startDt,
+          triggerDt: triggerDt,
+        ));
+      }
+    }
+
+    upcoming.sort((a, b) => a.startDt.compareTo(b.startDt));
+    return upcoming.take(50).toList();
+  }
+
   Future<void> cancelAll() async {
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      final endpoint = await WebNotificationBridge.unsubscribe();
+      if (endpoint != null && endpoint.isNotEmpty) {
+        try {
+          await http
+              .post(
+                Uri.parse('$_normalizedProxy/push/unsubscribe'),
+                headers: const {'Content-Type': 'application/json'},
+                body: jsonEncode({'endpoint': endpoint}),
+              )
+              .timeout(const Duration(seconds: 15));
+        } catch (e) {
+          debugPrint('WebPush unsubscribe API failed: $e');
+        }
+      }
+      return;
+    }
+
     await init();
     await _plugin.cancelAll();
   }
 
   Future<void> showTestNotification({required int minutesBefore}) async {
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      if (WebNotificationBridge.isIosNonStandalone ||
+          !WebNotificationBridge.isSupported) {
+        debugPrint('Web Push không khả dụng trên trình duyệt hiện tại.');
+        return;
+      }
+      final perm = await WebNotificationBridge.requestPermission();
+      if (perm != 'granted') {
+        debugPrint('Web Push permission: $perm');
+        return;
+      }
+      try {
+        final sub = await ensureWebPushSubscribed();
+        final res = await http
+            .post(
+              Uri.parse('$_normalizedProxy/push/test'),
+              headers: const {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'subscription': sub,
+                'minutesBefore': minutesBefore,
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          debugPrint('WebPush test failed (${res.statusCode}): ${res.body}');
+        }
+      } catch (e) {
+        debugPrint('WebPush test error: $e');
+      }
+      return;
+    }
+
     await init();
     await requestNotificationPermission();
     await _plugin.show(
@@ -113,50 +261,73 @@ class ScheduleReminderService {
     required int minutesBefore,
     int horizonDays = 14,
   }) async {
-    if (kIsWeb) return 0;
+    if (kIsWeb) {
+      if (!WebNotificationBridge.isSupported ||
+          WebNotificationBridge.permission != 'granted') {
+        return 0;
+      }
+      final subJson = await WebNotificationBridge.getExistingSubscriptionJson();
+      if (subJson == null) return 0;
+
+      final sub = jsonDecode(subJson) as Map<String, dynamic>;
+      final capped = _collectUpcoming(
+        items,
+        minutesBefore: minutesBefore,
+        horizonDays: horizonDays,
+      );
+
+      final reminders = capped.map((entry) {
+        final payload = _buildPayload(entry.item, entry.startDt);
+        return {
+          'key':
+              '${entry.triggerDt.millisecondsSinceEpoch}|${_reminderKey(entry.item, entry.startDt)}',
+          'triggerMs': entry.triggerDt.millisecondsSinceEpoch,
+          'startMs': entry.startDt.millisecondsSinceEpoch,
+          'title': payload.title,
+          'body': payload.body,
+        };
+      }).toList();
+
+      final res = await http
+          .post(
+            Uri.parse('$_normalizedProxy/push/sync'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'subscription': sub,
+              'enabled': true,
+              'minutesBefore': minutesBefore,
+              'reminders': reminders,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (res.statusCode != 200) {
+        throw Exception('Đồng bộ lịch nhắc lỗi (${res.statusCode}): ${res.body}');
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      return (decoded['count'] as num?)?.toInt() ?? reminders.length;
+    }
+
     await init();
     await _plugin.cancelAll();
 
-    final now = DateTime.now();
-    final limit = now.add(Duration(days: horizonDays));
-    final seen = <String>{};
-    final upcoming = <_PlannedReminder>[];
-
-    for (final item in items) {
-      final startDt = item.resolvedStartDateTime;
-      if (startDt == null) continue;
-
-      final triggerDt = startDt.subtract(Duration(minutes: minutesBefore));
-      if (!triggerDt.isAfter(now) || startDt.isAfter(limit)) continue;
-
-      final key =
-          '${startDt.toIso8601String()}|${item.subjectCode}|${item.subjectName}|${item.room}';
-      if (seen.add(key)) {
-        upcoming.add(_PlannedReminder(
-          item: item,
-          startDt: startDt,
-          triggerDt: triggerDt,
-        ));
-      }
-    }
-
-    upcoming.sort((a, b) => a.startDt.compareTo(b.startDt));
-    final capped = upcoming.take(50).toList();
+    final capped = _collectUpcoming(
+      items,
+      minutesBefore: minutesBefore,
+      horizonDays: horizonDays,
+    );
     if (capped.isEmpty) return 0;
 
     final scheduleMode = await _resolveScheduleMode();
 
     for (var i = 0; i < capped.length; i++) {
       final entry = capped[i];
-      final hh = entry.startDt.hour.toString().padLeft(2, '0');
-      final mm = entry.startDt.minute.toString().padLeft(2, '0');
-      final timeRange = entry.item.resolvedTimeRange;
-      final timePart = timeRange.isNotEmpty ? ' ($timeRange)' : '';
+      final payload = _buildPayload(entry.item, entry.startDt);
 
       await _plugin.zonedSchedule(
         id: 1000 + i,
-        title: 'Sắp vào học ($hh:$mm): ${entry.item.subjectName}',
-        body: 'Phòng ${entry.item.room} • ${entry.item.periods}$timePart',
+        title: payload.title,
+        body: payload.body,
         scheduledDate: tz.TZDateTime.from(entry.triggerDt, tz.local),
         notificationDetails: _notificationDetails,
         androidScheduleMode: scheduleMode,
@@ -212,25 +383,80 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
   }
 
   Future<void> _load() async {
-    if (kIsWeb) return;
     final prefs = await SharedPreferences.getInstance();
-    final enabled = prefs.getBool(_keyEnabled) ?? false;
+    var enabled = prefs.getBool(_keyEnabled) ?? false;
     final minutes = prefs.getInt(_keyMinutes) ?? 30;
+
+    if (kIsWeb && enabled) {
+      final hasSub =
+          await WebNotificationBridge.getExistingSubscriptionJson() != null;
+      if (!WebNotificationBridge.isSupported ||
+          WebNotificationBridge.permission != 'granted' ||
+          !hasSub) {
+        enabled = false;
+        await prefs.setBool(_keyEnabled, false);
+      }
+    }
+
     if (!mounted) return;
     state = state.copyWith(enabled: enabled, minutesBefore: minutes);
   }
 
   Future<String> setEnabled(bool enabled, List<ScheduleItem> items) async {
-    if (kIsWeb) return 'Nhắc lịch học nền chưa hỗ trợ trên bản Web/PWA.';
-    final prefs = await SharedPreferences.getInstance();
-
     if (!enabled) {
+      final prefs = await SharedPreferences.getInstance();
       await ScheduleReminderService.instance.cancelAll();
       await prefs.setBool(_keyEnabled, false);
       state = state.copyWith(enabled: false, scheduledCount: 0);
       return 'Đã tắt nhắc lịch học.';
     }
 
+    if (kIsWeb) {
+      if (WebNotificationBridge.isIosNonStandalone) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_keyEnabled, false);
+        state = state.copyWith(enabled: false, scheduledCount: 0);
+        return 'Trên iPhone/iPad, hãy bấm Chia sẻ → Thêm vào màn hình chính rồi mở lại từ biểu tượng để bật Web Push.';
+      }
+      if (!WebNotificationBridge.isSupported) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_keyEnabled, false);
+        state = state.copyWith(enabled: false, scheduledCount: 0);
+        return 'Trình duyệt này chưa hỗ trợ Web Push.';
+      }
+
+      // Xin quyền ngay để giữ user gesture trên Safari/iOS/Firefox
+      final perm = await WebNotificationBridge.requestPermission();
+      final prefs = await SharedPreferences.getInstance();
+      if (perm != 'granted') {
+        await prefs.setBool(_keyEnabled, false);
+        state = state.copyWith(enabled: false, scheduledCount: 0);
+        if (perm == 'denied') {
+          return 'Trình duyệt đang chặn thông báo. Hãy bật lại quyền Thông báo trong cài đặt trang web.';
+        }
+        return 'Bạn chưa cấp quyền thông báo cho ứng dụng.';
+      }
+
+      try {
+        await ScheduleReminderService.instance.ensureWebPushSubscribed();
+        await prefs.setBool(_keyEnabled, true);
+        final count = await ScheduleReminderService.instance.scheduleUpcoming(
+          items,
+          minutesBefore: state.minutesBefore,
+        );
+        state = state.copyWith(enabled: true, scheduledCount: count);
+        if (count == 0) {
+          return 'Đã bật Web Push trước ${state.minutesBefore} phút (chưa có buổi học nào trong 14 ngày tới).';
+        }
+        return 'Đã bật Web Push cho $count buổi học (trước ${state.minutesBefore} phút). Đóng trình duyệt vẫn nhận thông báo.';
+      } catch (e) {
+        await prefs.setBool(_keyEnabled, false);
+        state = state.copyWith(enabled: false, scheduledCount: 0);
+        return 'Không bật được Web Push: $e';
+      }
+    }
+
+    final prefs = await SharedPreferences.getInstance();
     final granted =
         await ScheduleReminderService.instance.requestNotificationPermission();
     if (!granted) {
@@ -256,7 +482,6 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
     int minutes,
     List<ScheduleItem> items,
   ) async {
-    if (kIsWeb) return 'Nhắc lịch học nền chưa hỗ trợ trên bản Web/PWA.';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyMinutes, minutes);
     state = state.copyWith(minutesBefore: minutes);
@@ -265,24 +490,34 @@ class ReminderSettingsNotifier extends StateNotifier<ReminderSettings> {
       return 'Đã lưu mốc nhắc trước $minutes phút.';
     }
 
-    final count = await ScheduleReminderService.instance.scheduleUpcoming(
-      items,
-      minutesBefore: minutes,
-    );
-    state = state.copyWith(scheduledCount: count);
-    return count == 0
-        ? 'Đã đổi mốc nhắc sang $minutes phút (không có buổi học trong 14 ngày tới).'
-        : 'Đã cập nhật $count lịch nhắc (trước $minutes phút).';
+    try {
+      final count = await ScheduleReminderService.instance.scheduleUpcoming(
+        items,
+        minutesBefore: minutes,
+      );
+      state = state.copyWith(scheduledCount: count);
+      return count == 0
+          ? 'Đã đổi mốc nhắc sang $minutes phút (không có buổi học trong 14 ngày tới).'
+          : kIsWeb
+              ? 'Đã đồng bộ $count lịch Web Push (trước $minutes phút).'
+              : 'Đã cập nhật $count lịch nhắc (trước $minutes phút).';
+    } catch (e) {
+      return 'Đã lưu mốc $minutes phút nhưng chưa đồng bộ được server: $e';
+    }
   }
 
   Future<void> syncIfEnabled(List<ScheduleItem> items) async {
-    if (kIsWeb || !state.enabled) return;
-    final count = await ScheduleReminderService.instance.scheduleUpcoming(
-      items,
-      minutesBefore: state.minutesBefore,
-    );
-    if (mounted) {
-      state = state.copyWith(scheduledCount: count);
+    if (!state.enabled) return;
+    try {
+      final count = await ScheduleReminderService.instance.scheduleUpcoming(
+        items,
+        minutesBefore: state.minutesBefore,
+      );
+      if (mounted) {
+        state = state.copyWith(scheduledCount: count);
+      }
+    } catch (e) {
+      debugPrint('syncIfEnabled failed: $e');
     }
   }
 }
