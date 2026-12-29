@@ -35,11 +35,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Flutter 3.50.4
+      - name: Setup Flutter (latest stable)
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.50.4'
           cache: true
 
       - name: Giải mã keystore và tạo android/key.properties
@@ -69,7 +68,7 @@ jobs:
             exit 1
           fi
 
-          EXPECTED_TAG="v$VERSION"
+          EXPECTED_TAG="v${VERSION%%+*}"
           if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
             if [ "$TAG" != "$EXPECTED_TAG" ]; then

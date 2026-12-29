@@ -1,21 +1,27 @@
 name: Build iOS Unsigned IPA
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       runner:
         description: 'Chọn nhãn runner macOS'
         required: true
         type: choice
-        default: 'macos-15-intel'
+        default: 'macos-latest'
         options:
           - macos-15-intel
           - macos-15
           - macos-latest
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - name: Checkout code
         env:
@@ -27,12 +33,39 @@ jobs:
           git fetch --depth=1 origin "$TARGET_REF"
           git checkout --detach FETCH_HEAD
 
-      - name: Setup Flutter 3.50.4
+      - name: Setup Flutter (latest stable)
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.50.4'
           cache: true
+
+      - name: Đọc version từ pubspec.yaml và kiểm tra tag
+        run: |
+          VERSION="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*([^[:space:]#]+).*/\1/' | tr -d '\r')"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Không đọc được dòng version trong pubspec.yaml"
+            exit 1
+          fi
+
+          BASE_VERSION="${VERSION%%+*}"
+          EXPECTED_TAG="v$BASE_VERSION"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            if [ "$TAG" != "$EXPECTED_TAG" ]; then
+              echo "::error::Tag ($TAG) không khớp với pubspec.yaml ($EXPECTED_TAG)."
+              exit 1
+            fi
+          else
+            TAG="$EXPECTED_TAG"
+          fi
+
+          IPA_NAME="TNUTTKB-v${BASE_VERSION}-unsigned.ipa"
+          ARTIFACT_NAME="TNUTTKB-v${BASE_VERSION}-unsigned"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> "$GITHUB_ENV"
+          echo "Sẵn sàng build $TAG -> $IPA_NAME"
 
       - name: Install dependencies
         run: flutter pub get
@@ -42,13 +75,55 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
-          rm -rf Payload TNUTTKB-v1.0.0-unsigned.ipa
+          rm -rf Payload "$IPA_NAME"
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -ry TNUTTKB-v1.0.0-unsigned.ipa Payload
+          zip -ry "$IPA_NAME" Payload
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TNUTTKB-v1.0.0-unsigned
-          path: TNUTTKB-v1.0.0-unsigned.ipa
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.IPA_NAME }}
+          if-no-files-found: error
+
+      - name: Đính kèm IPA lên GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $TAG đã tồn tại, cập nhật file IPA..."
+            gh release upload "$TAG" "$IPA_NAME" --repo "$REPO" --clobber
+          elif [ "$REF_TYPE" = "tag" ]; then
+            gh release create "$TAG" "$IPA_NAME" \
+              --repo "$REPO" \
+              --title "TNUTTKB $TAG" \
+              --notes "Cập nhật phiên bản $TAG" \
+              --verify-tag \
+              --latest \
+              || gh release upload "$TAG" "$IPA_NAME" --repo "$REPO" --clobber
+          else
+            echo "Tạo Release $TAG trỏ vào nhánh $REF_NAME..."
+            if ! gh release create "$TAG" "$IPA_NAME" \
+              --repo "$REPO" \
+              --target "$REF_NAME" \
+              --title "TNUTTKB $TAG" \
+              --notes "Cập nhật phiên bản $TAG" \
+              --latest; then
+              gh api -X POST "repos/$REPO/git/refs" \
+                -f ref="refs/tags/$TAG" \
+                -f sha="$COMMIT_SHA" || true
+              gh release create "$TAG" "$IPA_NAME" \
+                --repo "$REPO" \
+                --title "TNUTTKB $TAG" \
+                --notes "Cập nhật phiên bản $TAG" \
+                --verify-tag \
+                --latest \
+                || gh release upload "$TAG" "$IPA_NAME" --repo "$REPO" --clobber
+            fi
+          fi
+          echo "Đã đồng bộ IPA vào Release: https://github.com/$REPO/releases/tag/$TAG"

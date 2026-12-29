@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
@@ -6,6 +7,130 @@ import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 import 'package:flutter/foundation.dart';
 import 'package:tnut_student_app/core/config/tnut_config.dart';
 import 'package:tnut_student_app/core/storage/secure_storage.dart';
+
+class _AqTechHeaderSigner {
+  /// Kết quả của bảng gốc `.slice(-36).slice(0, 32)` trong main.*.js của cổng AQTech.
+  static const List<int> _sc = [
+    4,
+    165,
+    110,
+    3,
+    44,
+    202,
+    186,
+    28,
+    118,
+    177,
+    32,
+    94,
+    219,
+    6,
+    199,
+    27,
+    101,
+    191,
+    66,
+    115,
+    234,
+    120,
+    10,
+    236,
+    104,
+    108,
+    74,
+    247,
+    68,
+    198,
+    62,
+    203,
+  ];
+
+  final math.Random _rng = math.Random();
+  int _serverTimeOffsetMs = 0;
+
+  void syncServerTimeFromHeader(String? httpDateHeader) {
+    final serverDate = _tryParseHttpDate(httpDateHeader);
+    if (serverDate == null) return;
+    _serverTimeOffsetMs = DateTime.now().toUtc().millisecondsSinceEpoch -
+        serverDate.millisecondsSinceEpoch;
+  }
+
+  static String extractApiRoute(String rawUrl) {
+    var lower = rawUrl.toLowerCase();
+    if (lower.startsWith('api/')) {
+      lower = '/$lower';
+    }
+    if (!lower.contains('/api/')) return '';
+    return lower.split('/api/')[1].toUpperCase();
+  }
+
+  String generateUa(String apiRoute) {
+    final route = apiRoute.length > 22 ? apiRoute.substring(0, 22) : apiRoute;
+    final prefix = _rnd(89) + 10;
+    final ts = DateTime.now().millisecondsSinceEpoch - _serverTimeOffsetMs;
+    final suffix = _rnd(89) + 10;
+    final payload = '$prefix$ts$suffix$route';
+
+    final seed = _rnd(31);
+    final encoded = _ec(payload, seed);
+    final codeUnits = <int>[seed + 32, ...encoded];
+    final latinText = String.fromCharCodes(codeUnits);
+    return base64Encode(utf8.encode(latinText));
+  }
+
+  int _rnd(int max) => _rng.nextInt(max) + 1;
+
+  List<int> _rk(int seed) {
+    final step = (seed % 3) + 1;
+    return List<int>.generate(
+      10,
+      (i) => _sc[(seed + i * step) % _sc.length],
+      growable: false,
+    );
+  }
+
+  List<int> _ec(String payload, int seed) {
+    final key = _rk(seed).reversed.toList(growable: false);
+    final codes = payload.codeUnits;
+    return List<int>.generate(
+      codes.length,
+      (i) => codes[i] ^ key[i % key.length],
+      growable: false,
+    );
+  }
+
+  static DateTime? _tryParseHttpDate(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final m = RegExp(
+      r'^\w+,\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$',
+    ).firstMatch(raw.trim());
+    if (m == null) return null;
+    const months = {
+      'jan': 1,
+      'feb': 2,
+      'mar': 3,
+      'apr': 4,
+      'may': 5,
+      'jun': 6,
+      'jul': 7,
+      'aug': 8,
+      'sep': 9,
+      'oct': 10,
+      'nov': 11,
+      'dec': 12,
+    };
+    final month = months[m.group(2)!.toLowerCase()];
+    if (month == null) return null;
+    return DateTime.utc(
+      int.parse(m.group(3)!),
+      month,
+      int.parse(m.group(1)!),
+      int.parse(m.group(4)!),
+      int.parse(m.group(5)!),
+      int.parse(m.group(6)!),
+    );
+  }
+}
 
 class TnutException implements Exception {
   final String message;
@@ -86,7 +211,12 @@ class TnutException implements Exception {
 }
 
 class TnutApiClient {
-  static const String _retryExtraKey = '_retried_after_relogin';
+  static const String refreshTokenStorageKey = 'tnut_refresh_token';
+  static const String idpcStorageKey = 'tnut_idpc';
+
+  static const String _retryCountExtraKey = '_relogin_retry_count';
+  static const String _sentTokenExtraKey = '_sent_access_token';
+  static const int _maxAuthRetries = 2;
   static const Duration _proactiveSkipWindow = Duration(seconds: 15);
   static const String _webProxyBaseUrl = String.fromEnvironment(
     'TNUT_PROXY_URL',
@@ -97,6 +227,7 @@ class TnutApiClient {
   final SecureStorage storage;
   final CookieJar cookieJar;
   final String Function()? _baseUrlProvider;
+  final _AqTechHeaderSigner _headerSigner = _AqTechHeaderSigner();
   Future<bool> Function()? onSessionExpiredReLogin;
   late final Dio dio;
 
@@ -140,32 +271,48 @@ class TnutApiClient {
             options.baseUrl = currentBase;
           }
 
-          // Không đính kèm token cũ đã hết hạn vào request đăng nhập
+          final sameHost = _isSameHost(options, currentBase);
+          if (sameHost) {
+            final apiRoute = _AqTechHeaderSigner.extractApiRoute(
+              options.uri.toString(),
+            );
+            if (apiRoute.isNotEmpty) {
+              options.headers['ua'] = _headerSigner.generateUa(apiRoute);
+              if (!options.headers.containsKey('idpc')) {
+                final savedIdpc =
+                    (await storage.read(idpcStorageKey))?.trim() ?? '';
+                options.headers['idpc'] =
+                    savedIdpc.isNotEmpty ? savedIdpc : '0';
+              }
+            }
+          }
+
+          // Không đính kèm token cũ đã hết hạn vào request đăng nhập / refresh
           if (_isAuthPath(options)) {
             options.headers.remove('Authorization');
             options.headers.remove('authorization');
+            options.extra.remove(_sentTokenExtraKey);
             return handler.next(options);
           }
 
-          if (_isSameHost(options, currentBase)) {
+          if (sameHost) {
             var token = await storage.read(StorageKeys.accessToken);
-            final alreadyRetried = options.extra[_retryExtraKey] == true;
+            final retryCount =
+                (options.extra[_retryCountExtraKey] as int?) ?? 0;
             final recentlyRefreshed = _lastReloginOkAt != null &&
                 DateTime.now().difference(_lastReloginOkAt!) <
                     _proactiveSkipWindow;
 
-            // Chủ động gia hạn nếu JWT đã/sắp hết hạn (30s) để tránh tốn 1 vòng lỗi 401
-            if (!alreadyRetried &&
+            // Chủ động gia hạn nếu JWT đã/sắp hết hạn (30s) mà KHÔNG tiêu hao lượt retry 401
+            if (retryCount == 0 &&
                 !recentlyRefreshed &&
-                onSessionExpiredReLogin != null &&
                 token != null &&
                 token.isNotEmpty &&
                 _isJwtExpiredOrExpiringSoon(token)) {
               final isDemo =
                   (await storage.read(StorageKeys.isDemoMode)) == 'true';
               if (!isDemo) {
-                options.extra[_retryExtraKey] = true;
-                final ok = await reLoginAndRetry();
+                final ok = await reLoginAndRetry(failedToken: token);
                 if (ok) {
                   token = await storage.read(StorageKeys.accessToken);
                 }
@@ -175,6 +322,7 @@ class TnutApiClient {
             if (token != null && token.isNotEmpty) {
               options.headers.remove('authorization');
               options.headers['Authorization'] = 'Bearer $token';
+              options.extra[_sentTokenExtraKey] = token;
             }
           }
           return handler.next(options);
@@ -182,24 +330,33 @@ class TnutApiClient {
         onResponse: (response, handler) async {
           final req = response.requestOptions;
           final currentBase = _normalizeBaseUrl(_baseUrlProvider?.call());
-          final alreadyRetried = req.extra[_retryExtraKey] == true;
+          final sameHost = _isSameHost(req, currentBase);
+          if (sameHost) {
+            _headerSigner.syncServerTimeFromHeader(
+              response.headers.value('date'),
+            );
+          }
+
+          final retryCount = (req.extra[_retryCountExtraKey] as int?) ?? 0;
 
           // Bắt cả các phản hồi HTTP 200 nhưng payload báo hết phiên ("expired" / code 401)
           if (!_isAuthPath(req) &&
-              _isSameHost(req, currentBase) &&
-              !alreadyRetried &&
-              onSessionExpiredReLogin != null &&
+              sameHost &&
+              retryCount < _maxAuthRetries &&
               looksLikeSessionExpired(response.data)) {
             final isDemo =
                 (await storage.read(StorageKeys.isDemoMode)) == 'true';
             if (!isDemo) {
-              req.extra[_retryExtraKey] = true;
-              final ok = await reLoginAndRetry();
+              req.extra[_retryCountExtraKey] = retryCount + 1;
+              final sentToken = (req.extra[_sentTokenExtraKey] as String?) ??
+                  _extractBearerToken(req.headers);
+              final ok = await reLoginAndRetry(failedToken: sentToken);
               if (ok) {
                 final token = await storage.read(StorageKeys.accessToken);
                 if (token != null && token.isNotEmpty) {
                   req.headers.remove('authorization');
                   req.headers['Authorization'] = 'Bearer $token';
+                  req.extra[_sentTokenExtraKey] = token;
                 }
                 try {
                   final retryRes = await dio.fetch<dynamic>(req);
@@ -218,23 +375,32 @@ class TnutApiClient {
           final status = error.response?.statusCode;
           final req = error.requestOptions;
           final currentBase = _normalizeBaseUrl(_baseUrlProvider?.call());
-          final alreadyRetried = req.extra[_retryExtraKey] == true;
+          final sameHost = _isSameHost(req, currentBase);
+          if (sameHost && error.response != null) {
+            _headerSigner.syncServerTimeFromHeader(
+              error.response!.headers.value('date'),
+            );
+          }
+
+          final retryCount = (req.extra[_retryCountExtraKey] as int?) ?? 0;
 
           if (!_isAuthPath(req) &&
-              _isSameHost(req, currentBase) &&
-              !alreadyRetried &&
-              (status == 401 || status == 403) &&
-              onSessionExpiredReLogin != null) {
+              sameHost &&
+              retryCount < _maxAuthRetries &&
+              (status == 401 || status == 403)) {
             final isDemo =
                 (await storage.read(StorageKeys.isDemoMode)) == 'true';
             if (!isDemo) {
-              req.extra[_retryExtraKey] = true;
-              final ok = await reLoginAndRetry();
+              req.extra[_retryCountExtraKey] = retryCount + 1;
+              final sentToken = (req.extra[_sentTokenExtraKey] as String?) ??
+                  _extractBearerToken(req.headers);
+              final ok = await reLoginAndRetry(failedToken: sentToken);
               if (ok) {
                 final token = await storage.read(StorageKeys.accessToken);
                 if (token != null && token.isNotEmpty) {
                   req.headers.remove('authorization');
                   req.headers['Authorization'] = 'Bearer $token';
+                  req.extra[_sentTokenExtraKey] = token;
                 }
                 try {
                   final retryRes = await dio.fetch<dynamic>(req);
@@ -308,6 +474,17 @@ class TnutApiClient {
         targetHost.toLowerCase() == activeHost.toLowerCase();
   }
 
+  static String? _extractBearerToken(Map<String, dynamic> headers) {
+    final raw = headers['Authorization'] ?? headers['authorization'];
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.toLowerCase().startsWith('bearer ')) {
+        return trimmed.substring(7).trim();
+      }
+    }
+    return null;
+  }
+
   static bool _isJwtExpiredOrExpiringSoon(
     String token, {
     Duration leeway = const Duration(seconds: 30),
@@ -335,15 +512,95 @@ class TnutApiClient {
     dio.options.baseUrl = _normalizeBaseUrl(baseUrl);
   }
 
-  /// Chạy đúng 1 lượt re-login cho mọi request đang chờ.
-  Future<bool> reLoginAndRetry() {
+  Future<bool> _tryRefreshWithToken() async {
+    final isDemo = (await storage.read(StorageKeys.isDemoMode)) == 'true';
+    if (isDemo) return false;
+
+    final refreshToken =
+        (await storage.read(refreshTokenStorageKey))?.trim() ?? '';
+    if (refreshToken.isEmpty) return false;
+
+    try {
+      final path = TnutConfig.fullPath(TnutConfig.loginPath);
+      final res = await postForm(path, {
+        'grant_type': 'refresh_token',
+        'refresh_token': refreshToken,
+      });
+
+      dynamic raw = res.data;
+      if (raw is String && raw.trim().startsWith('{')) {
+        raw = jsonDecode(raw);
+      }
+      if (raw is! Map) return false;
+      final body = Map<String, dynamic>.from(raw);
+      final nested = body['data'] is Map
+          ? Map<String, dynamic>.from(body['data'] as Map)
+          : body;
+
+      String pick(List<String> keys) {
+        for (final k in keys) {
+          for (final m in [body, nested]) {
+            final v = m[k]?.toString().trim() ?? '';
+            if (v.isNotEmpty) return v;
+          }
+        }
+        return '';
+      }
+
+      final newAccess = pick(const ['access_token', 'token']);
+      if (newAccess.isEmpty) return false;
+
+      await storage.write(StorageKeys.accessToken, newAccess);
+      final newRefresh = pick(const ['refresh_token', 'refreshToken']);
+      if (newRefresh.isNotEmpty) {
+        await storage.write(refreshTokenStorageKey, newRefresh);
+      }
+      final newIdpc = pick(const ['idpc']);
+      if (newIdpc.isNotEmpty) {
+        await storage.write(idpcStorageKey, newIdpc);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Gia hạn đơn luồng: nếu luồng khác vừa đổi token rồi thì dùng luôn token mới,
+  /// không gọi refresh/login trùng gây hủy phiên trên server TNUT.
+  Future<bool> reLoginAndRetry({String? failedToken}) {
     final existing = _reloginFuture;
     if (existing != null) return existing;
 
     final future = () async {
       try {
+        final currentToken =
+            (await storage.read(StorageKeys.accessToken))?.trim() ?? '';
+        final failed = failedToken?.trim() ?? '';
+        if (failed.isNotEmpty &&
+            currentToken.isNotEmpty &&
+            currentToken != failed) {
+          if (kDebugMode) {
+            debugPrint(
+              '[TnutAuth] Token đã được luồng khác gia hạn -> thử lại bằng token mới.',
+            );
+          }
+          return true;
+        }
+
+        final refreshed = await _tryRefreshWithToken();
+        if (kDebugMode) {
+          debugPrint('[TnutAuth] refresh_token -> $refreshed');
+        }
+        if (refreshed) {
+          _lastReloginOkAt = DateTime.now();
+          return true;
+        }
+
         final ok =
             await (onSessionExpiredReLogin?.call() ?? Future.value(false));
+        if (kDebugMode) {
+          debugPrint('[TnutAuth] fallback re-login -> $ok');
+        }
         if (ok) {
           _lastReloginOkAt = DateTime.now();
         }
@@ -375,7 +632,6 @@ class TnutApiClient {
         return false;
       }
       if (!trimmed.startsWith('{')) return false;
-      // Chỉ decode JSON string nếu có từ khóa lỗi để tránh tốn CPU với payload lớn
       final probe =
           (trimmed.length > 4000 ? trimmed.substring(0, 4000) : trimmed)
               .toLowerCase();
@@ -440,6 +696,8 @@ class TnutApiClient {
     _lastReloginOkAt = null;
     await storage.delete(StorageKeys.accessToken);
     await storage.delete(StorageKeys.isDemoMode);
+    await storage.delete(refreshTokenStorageKey);
+    await storage.delete(idpcStorageKey);
     if (!kIsWeb) {
       await cookieJar.deleteAll();
     }

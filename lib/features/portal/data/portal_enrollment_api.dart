@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:tnut_student_app/core/network/tnut_api_client.dart';
 import 'package:tnut_student_app/core/schools/university_profile.dart';
@@ -18,14 +19,13 @@ class PortalEnrollmentApi {
     final url = school.fullApiUrl('/dkmh/w-xulydkmhsinhvien');
 
     Future<Response<dynamic>> sendOnce() {
-      final payload = <String, dynamic>{
-        'is_huy': isCancel,
-        'action': isCancel ? 'huy' : 'dang_ky',
+      final filter = <String, dynamic>{
         'id_to_hoc': classGroupId,
-        'ma_mon': courseCode,
+        'is_checked': !isCancel,
+        'sv_nganh': 1,
         if (extraFilter != null) ...extraFilter,
       };
-      return client.postJson(url, payload);
+      return client.postJson(url, {'filter': filter});
     }
 
     Response<dynamic> res;
@@ -54,35 +54,73 @@ class PortalEnrollmentApi {
 
     final map = _toMap(res.data);
     final code = '${map['code'] ?? map['status'] ?? ''}';
-    final rawMsg =
-        (map['message'] ?? map['msg'] ?? map['error'] ?? '').toString().trim();
+    final data = _toMap(map['data']);
+    final topMsg = _stripHtml(
+      '${map['message'] ?? map['msg'] ?? map['error'] ?? ''}',
+    );
+    final dataError = _stripHtml(
+      '${data['thong_bao_loi'] ?? data['message'] ?? ''}',
+    );
+    final codeOk = code == '200' || (code.isEmpty && res.statusCode == 200);
 
-    final isSuccess = map['success'] == true ||
-        map['is_thanh_cong'] == true ||
-        code == '200' ||
-        code == '1' ||
-        (rawMsg.isEmpty && res.statusCode == 200);
+    if (codeOk && data['is_choose'] == true) {
+      return PortalEnrollResult(
+        success: false,
+        requiresConfirmation: true,
+        code: code.isEmpty ? null : code,
+        rawData: data,
+        message: topMsg.isNotEmpty
+            ? topMsg
+            : (dataError.isNotEmpty
+                ? dataError
+                : 'Môn học cần xác nhận thêm trên cổng web.'),
+      );
+    }
+
+    final isSuccess = codeOk &&
+        (data.isNotEmpty
+            ? data['is_thanh_cong'] == true
+            : (map['is_thanh_cong'] == true || map['success'] == true));
+
+    final fallbackMsg = isSuccess
+        ? (isCancel
+            ? 'Hủy học phần thành công.'
+            : 'Đăng ký học phần thành công.')
+        : (isCancel
+            ? 'Hủy học phần thất bại.'
+            : 'Đăng ký học phần thất bại.');
 
     return PortalEnrollResult(
       success: isSuccess,
       code: code.isEmpty ? null : code,
-      rawData: map['data'] ?? res.data,
-      message: rawMsg.isNotEmpty
-          ? rawMsg
-          : (isSuccess
-              ? (isCancel
-                  ? 'Hủy học phần thành công.'
-                  : 'Đăng ký học phần thành công.')
-              : (isCancel
-                  ? 'Hủy học phần thất bại.'
-                  : 'Đăng ký học phần thất bại.')),
+      rawData: data.isNotEmpty ? data : res.data,
+      message: isSuccess
+          ? (topMsg.isNotEmpty ? topMsg : fallbackMsg)
+          : (dataError.isNotEmpty
+              ? dataError
+              : (topMsg.isNotEmpty ? topMsg : fallbackMsg)),
     );
   }
 
+  String _stripHtml(String raw) {
+    return raw
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   Map<String, dynamic> _toMap(dynamic raw) {
-    if (raw is Map<String, dynamic>) return raw;
-    if (raw is Map) {
-      return raw.map((k, v) => MapEntry('$k', v));
+    dynamic decoded = raw;
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        decoded = jsonDecode(raw);
+      } catch (_) {
+        return const <String, dynamic>{};
+      }
+    }
+    if (decoded is Map<String, dynamic>) return decoded;
+    if (decoded is Map) {
+      return decoded.map((k, v) => MapEntry('$k', v));
     }
     return const <String, dynamic>{};
   }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import 'package:tnut_student_app/features/portal/presentation/tabs/grade_tab.dar
 import 'package:tnut_student_app/features/portal/presentation/tabs/portal_hub_tab.dart';
 import 'package:tnut_student_app/features/portal/presentation/tabs/schedule_tab.dart';
 import 'package:tnut_student_app/features/portal/presentation/tabs/tuition_tab.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -21,6 +23,9 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  static const String _tnutAiChatUrl =
+      'https://chat.tnut.edu.vn/chat/01a27c74-5ae3-7e1c-b829-11926a49f792?lang=vi';
+
   int _index = 0;
 
   // Chỉ khởi tạo tab khi người dùng mở lần đầu, sau đó giữ sống trong IndexedStack
@@ -81,6 +86,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.invalidate(unreadNoticeCountProvider);
   }
 
+  Future<void> _openTnutAiChat() async {
+    final uri = Uri.parse(_tnutAiChatUrl);
+    var launched = false;
+
+    if (kIsWeb) {
+      try {
+        launched = await launchUrl(uri, webOnlyWindowName: '_blank');
+      } catch (_) {}
+    } else {
+      try {
+        launched = await launchUrl(
+          uri,
+          mode: LaunchMode.inAppBrowserView,
+        );
+      } catch (_) {}
+
+      if (!launched) {
+        try {
+          launched = await launchUrl(
+            uri,
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (_) {}
+      }
+    }
+
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Không thể mở Trợ lý AI TNUT trên thiết bị này.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _confirmLogout() async {
     final activeSchool =
         ref.read(multiSchoolProvider).activeSchool ?? SchoolRegistry.tnut;
@@ -125,6 +165,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(authControllerProvider.select((s) => s.user));
+    final activeSchool = ref.watch(activeSchoolProvider);
+    final isTnut =
+        activeSchool.normalizedBaseUrl.toLowerCase().contains('tnut.edu.vn');
     final semesters =
         ref.watch(semestersProvider.select((a) => a.value)) ?? const [];
     final activeCode =
@@ -140,6 +183,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         semesters.isNotEmpty && (_index == 0 || _index == 1);
 
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       extendBody: true,
@@ -188,6 +232,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ],
                         ),
                       ),
+                      if (isTnut)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Tooltip(
+                            message: 'Trợ lý AI TNUT',
+                            child: Material(
+                              color: scheme.primary.withValues(
+                                alpha: isDark ? 0.24 : 0.12,
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: _openTnutAiChat,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 7,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 16,
+                                        color: scheme.primary,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'AI',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       IconButton(
                         icon: const Icon(Icons.refresh_rounded),
                         tooltip: 'Tải lại',

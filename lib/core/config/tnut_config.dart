@@ -34,6 +34,12 @@ class TnutConfig {
   static const String surveyPath = '/zms/w-locdsformdanhgia';
   static const String attendancePath = '/schPlus/w-LocDuLieuSinhVienDiemDanh';
 
+  /// Đợt Native 1: TKB học kỳ, Môn tiên quyết, Kết quả xét tốt nghiệp.
+  static const String semesterSchedulePath = '/sch/w-locdstkbhockytheodoituong';
+  static const String prerequisiteTypesPath = '/rms/w-locdsloaitienquyet';
+  static const String prerequisitesPath = '/rms/w-locdsmontienquyet';
+  static const String graduationReviewPath = '/srm/w-xemkqtotnghiepsinhvien';
+
   static const String oneStopPath = '';
 
   /// Đổi thành 0 nếu trên web trường trạng thái 0 mới là Có mặt.

@@ -7,6 +7,7 @@ import 'package:tnut_student_app/core/storage/secure_storage.dart';
 import 'package:tnut_student_app/core/theme/liquid_glass.dart';
 import 'package:tnut_student_app/features/auth/presentation/auth_controller.dart';
 import 'package:tnut_student_app/features/portal/presentation/portal_providers.dart';
+import 'package:tnut_student_app/features/portal/webview/portal_webview_auth_bridge.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -15,6 +16,16 @@ class PortalWebViewPage extends ConsumerStatefulWidget {
   final String initialUrl;
   final Color accentColor;
   final bool autoLogin;
+  final String? targetRoute;
+  final bool interceptNewWindow;
+  final bool showLoadingOverlay;
+  final String? initialHtml;
+  final String? baseUrlForHtml;
+  final List<String> allowedHosts;
+  final Map<String, String> localStorageEntries;
+  final Map<String, String> sessionStorageEntries;
+  final Map<String, String> Function(String accessToken)? localStorageBuilder;
+  final Map<String, String> Function(String accessToken)? sessionStorageBuilder;
 
   const PortalWebViewPage({
     super.key,
@@ -22,6 +33,16 @@ class PortalWebViewPage extends ConsumerStatefulWidget {
     required this.initialUrl,
     this.accentColor = const Color(0xFF2563EB),
     this.autoLogin = true,
+    this.targetRoute,
+    this.interceptNewWindow = true,
+    this.showLoadingOverlay = true,
+    this.initialHtml,
+    this.baseUrlForHtml,
+    this.allowedHosts = const [],
+    this.localStorageEntries = const {},
+    this.sessionStorageEntries = const {},
+    this.localStorageBuilder,
+    this.sessionStorageBuilder,
   });
 
   @override
@@ -33,25 +54,41 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
   final Set<String> _autoLoginAttemptedHosts = <String>{};
 
   WebViewController? _controller;
+  Uri? _targetUri;
   String _currentUrl = '';
   bool _canGoBack = false;
   bool _canGoForward = false;
   bool _isAutoLoggingIn = false;
-  bool _didRestoreTargetAfterLogin = false;
+  bool _isApplyingStorage = false;
+  bool _didInjectStorage = false;
+  bool _didFinishRouteGuard = false;
+  int _restorePollCount = 0;
+  int _restoreAttempts = 0;
+  int _stableTargetTicks = 0;
   String? _statusBanner;
   String? _errorText;
 
   Timer? _bannerTimer;
   Timer? _restoreRouteTimer;
+  Timer? _overlayTimer;
 
   String _savedUsername = '';
   String _savedPassword = '';
   bool _isDemo = false;
+  Map<String, String> _resolvedLocalStorage = const {};
+  Map<String, String> _resolvedSessionStorage = const {};
+
+  bool get _hasInitialHtml =>
+      widget.initialHtml != null && widget.initialHtml!.trim().isNotEmpty;
 
   @override
   void initState() {
     super.initState();
-    _currentUrl = widget.initialUrl;
+    _targetUri = PortalWebViewAuthBridge.resolveTargetUri(
+      widget.initialUrl,
+      widget.targetRoute,
+    );
+    _currentUrl = _targetUri?.toString() ?? widget.initialUrl;
     _initWebView();
   }
 
@@ -59,20 +96,23 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
   void dispose() {
     _bannerTimer?.cancel();
     _restoreRouteTimer?.cancel();
+    _overlayTimer?.cancel();
     _progressNotifier.dispose();
     super.dispose();
   }
 
   Future<void> _initWebView() async {
-    final uri = Uri.tryParse(widget.initialUrl);
-    if (uri == null || !uri.hasScheme) {
+    final targetUri = _targetUri;
+    if (!_hasInitialHtml && (targetUri == null || !targetUri.hasScheme)) {
       if (mounted) {
         setState(() => _errorText = 'URL không hợp lệ: ${widget.initialUrl}');
       }
       return;
     }
 
-    await _loadCredentialsAndSyncCookies(uri);
+    if (!_hasInitialHtml && targetUri != null) {
+      await _loadCredentialsAndSyncCookies(targetUri);
+    }
     if (!mounted) return;
 
     final controller = WebViewController()
@@ -105,19 +145,77 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
               _canGoForward = forward;
             });
 
+            if (widget.interceptNewWindow) {
+              try {
+                await _controller?.runJavaScript(
+                  PortalWebViewAuthBridge.buildInterceptNewWindowScript(),
+                );
+              } catch (_) {}
+            }
+
+            if (_hasInitialHtml) return;
+
+            try {
+              await _controller?.runJavaScript(
+                PortalWebViewAuthBridge.installUserInteractionHookScript,
+              );
+            } catch (_) {}
+
+            final pageUri = Uri.tryParse(url);
+            if (pageUri == null) return;
+
+            final didTriggerReload = await _maybeInjectStorage(pageUri);
+            if (didTriggerReload || !mounted) return;
+
+            if (_isApplyingStorage) {
+              _cancelOverlay();
+            }
+
             if (widget.autoLogin) {
               await _attemptAutoLogin(url);
             }
+            if (!mounted) return;
+
+            if (_targetUri != null &&
+                PortalWebViewAuthBridge.hasDeepRoute(_targetUri!)) {
+              _scheduleRestoreTargetRoute();
+            }
+          },
+          onNavigationRequest: (request) async {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null) return NavigationDecision.navigate;
+            final scheme = uri.scheme.toLowerCase();
+            if (scheme == 'http' ||
+                scheme == 'https' ||
+                scheme == 'about' ||
+                scheme == 'data' ||
+                scheme == 'blob') {
+              return NavigationDecision.navigate;
+            }
+            try {
+              await launchUrl(uri, mode: LaunchMode.externalApplication);
+            } catch (_) {}
+            return NavigationDecision.prevent;
           },
           onWebResourceError: (err) {
             if (err.isForMainFrame == false || !mounted) return;
+            _cancelOverlay();
             setState(() => _errorText = err.description);
           },
         ),
       );
 
     setState(() => _controller = controller);
-    await controller.loadRequest(uri);
+
+    if (_hasInitialHtml) {
+      await controller.loadHtmlString(
+        widget.initialHtml!,
+        baseUrl: widget.baseUrlForHtml ?? widget.initialUrl,
+      );
+      return;
+    }
+
+    await controller.loadRequest(targetUri!);
   }
 
   Future<void> _loadCredentialsAndSyncCookies(Uri targetUri) async {
@@ -137,13 +235,23 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
 
     if (_isDemo) return;
 
-    // Nếu token đã hết hạn, chủ động gia hạn 1 lần để có cookie mới nhất
-    final token = await storage.read(StorageKeys.accessToken);
-    if (token != null && token.isNotEmpty && _isJwtExpired(token)) {
+    var token = (await storage.read(StorageKeys.accessToken)) ?? '';
+    if (token.isNotEmpty && _isJwtExpired(token)) {
       await ref.read(tnutApiClientProvider).reLoginAndRetry();
+      token = (await storage.read(StorageKeys.accessToken)) ?? token;
     }
 
-    // Đồng bộ cookie hiện có từ Dio CookieJar sang WebView cho đúng tên miền tin cậy
+    final localMap = <String, String>{...widget.localStorageEntries};
+    final sessionMap = <String, String>{...widget.sessionStorageEntries};
+    if (token.isNotEmpty && widget.localStorageBuilder != null) {
+      localMap.addAll(widget.localStorageBuilder!(token));
+    }
+    if (token.isNotEmpty && widget.sessionStorageBuilder != null) {
+      sessionMap.addAll(widget.sessionStorageBuilder!(token));
+    }
+    _resolvedLocalStorage = localMap;
+    _resolvedSessionStorage = sessionMap;
+
     if (_isTrustedHost(targetUri)) {
       try {
         final cookies = await ref
@@ -172,6 +280,69 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
     }
   }
 
+  /// Chỉ bơm token vào đúng host của cổng trường (không phát tán sang subdomain khác).
+  Future<bool> _maybeInjectStorage(Uri pageUri) async {
+    if (_didInjectStorage || _isDemo || _controller == null) return false;
+    if (_resolvedLocalStorage.isEmpty && _resolvedSessionStorage.isEmpty) {
+      return false;
+    }
+    final schoolBase = ref.read(activeSchoolProvider).normalizedBaseUrl;
+    if (!PortalWebViewAuthBridge.isExactSchoolHost(pageUri, schoolBase)) {
+      return false;
+    }
+
+    _didInjectStorage = true;
+    _startOverlay(applyingStorage: true);
+
+    try {
+      final raw = await _controller!.runJavaScriptReturningResult(
+        PortalWebViewAuthBridge.buildStorageInjectionScript(
+          localStorageEntries: _resolvedLocalStorage,
+          sessionStorageEntries: _resolvedSessionStorage,
+        ),
+      );
+      final status = '$raw'.replaceAll('"', '').trim();
+      if (status == 'updated') {
+        final target = _targetUri ?? pageUri;
+        _didFinishRouteGuard = false;
+        _restoreAttempts = 0;
+        _stableTargetTicks = 0;
+
+        final sameDoc = pageUri.scheme == target.scheme &&
+            pageUri.host.toLowerCase() == target.host.toLowerCase() &&
+            pageUri.port == target.port &&
+            pageUri.path == target.path &&
+            pageUri.query == target.query;
+        if (sameDoc) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          if (!mounted || _controller == null) return true;
+          await _controller!.runJavaScriptReturningResult('''
+            (function() {
+              try {
+                var target = new URL(${jsonEncode(target.toString())}, window.location.href);
+                if (target.origin === window.location.origin && target.href !== window.location.href) {
+                  window.history.replaceState(null, '', target.href);
+                }
+              } catch (_) {}
+              return 'ok';
+            })();
+          ''');
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          if (!mounted || _controller == null) return true;
+          await _controller!.reload();
+        } else {
+          await _controller!.loadRequest(target);
+        }
+        return true;
+      }
+    } catch (_) {}
+
+    if (mounted) {
+      _cancelOverlay();
+    }
+    return false;
+  }
+
   static bool _isJwtExpired(String token) {
     final parts = token.split('.');
     if (parts.length != 3) return false;
@@ -195,41 +366,50 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
     }
   }
 
-  static String _registrableDomain(String host) {
-    final clean = host.trim().toLowerCase();
-    final parts = clean.split('.').where((p) => p.isNotEmpty).toList();
-    if (parts.length <= 2) return clean;
-    final lastTwo = '${parts[parts.length - 2]}.${parts.last}';
-    const multiPartTlds = {
-      'edu.vn',
-      'gov.vn',
-      'com.vn',
-      'org.vn',
-      'net.vn',
-      'ac.vn',
-      'edu.au',
-      'co.uk',
-      'ac.uk',
-    };
-    if (multiPartTlds.contains(lastTwo) && parts.length >= 3) {
-      return '${parts[parts.length - 3]}.$lastTwo';
+  Map<String, dynamic>? _decodeJsJsonMap(Object? raw) {
+    if (raw == null) return null;
+    if (raw is Map) {
+      return raw.map((k, v) => MapEntry('$k', v));
     }
-    return lastTwo;
+    final text = raw.toString().trim();
+    if (text.isEmpty || text == 'null' || text == 'undefined') return null;
+    try {
+      dynamic decoded = jsonDecode(text);
+      if (decoded is String) {
+        decoded = jsonDecode(decoded);
+      }
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry('$k', v));
+      }
+    } catch (_) {}
+    return null;
   }
 
-  /// Chỉ cho phép tự điền tài khoản ở cổng trường đang chọn hoặc các trang phụ cùng tên miền (VD: *.tnut.edu.vn).
   bool _isTrustedHost(Uri uri) {
-    final targetHost = uri.host.trim().toLowerCase();
-    if (targetHost.isEmpty) return false;
-
     final schoolBase = ref.read(activeSchoolProvider).normalizedBaseUrl;
-    final schoolHost =
-        (Uri.tryParse(schoolBase)?.host ?? '').trim().toLowerCase();
-    if (schoolHost.isEmpty) return false;
+    return PortalWebViewAuthBridge.isTrustedSchoolHost(uri, schoolBase) ||
+        PortalWebViewAuthBridge.isHostAllowed(uri, widget.allowedHosts);
+  }
 
-    if (targetHost == schoolHost) return true;
-    final root = _registrableDomain(schoolHost);
-    return targetHost == root || targetHost.endsWith('.$root');
+  void _startOverlay({bool autoLogin = false, bool applyingStorage = false}) {
+    _overlayTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      if (autoLogin) _isAutoLoggingIn = true;
+      if (applyingStorage) _isApplyingStorage = true;
+    });
+    _overlayTimer = Timer(const Duration(seconds: 5), _cancelOverlay);
+  }
+
+  void _cancelOverlay() {
+    _overlayTimer?.cancel();
+    if (!mounted) return;
+    if (_isAutoLoggingIn || _isApplyingStorage) {
+      setState(() {
+        _isAutoLoggingIn = false;
+        _isApplyingStorage = false;
+      });
+    }
   }
 
   void _showTempBanner(
@@ -247,79 +427,141 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
   }
 
   void _handleAutoLoginChannelMessage(JavaScriptMessage message) {
+    final msg = message.message;
     if (!mounted) return;
-    switch (message.message) {
-      case 'submitted':
-        setState(() => _isAutoLoggingIn = false);
-        _showTempBanner('Đã tự động đăng nhập');
-        _scheduleRestoreTargetRoute();
-      case 'captcha':
-        setState(() => _isAutoLoggingIn = false);
-        _showTempBanner(
-          'Đã điền tài khoản — vui lòng nhập mã xác nhận để tiếp tục.',
-          duration: const Duration(seconds: 5),
-        );
-      case 'no_form':
-      case 'done':
-        if (_isAutoLoggingIn) {
-          setState(() => _isAutoLoggingIn = false);
-        }
+    if (msg == 'filling') {
+      _startOverlay(autoLogin: true);
+    } else if (msg == 'submitted' || msg.startsWith('submitted:')) {
+      _cancelOverlay();
+      _showTempBanner('Đã tự động đăng nhập');
+      _scheduleRestoreTargetRoute(reset: true);
+    } else if (msg == 'captcha') {
+      _cancelOverlay();
+      _showTempBanner(
+        'Đã điền tài khoản — vui lòng nhập mã xác nhận để tiếp tục.',
+        duration: const Duration(seconds: 5),
+      );
+    } else if (msg == 'no_form' || msg == 'done') {
+      _cancelOverlay();
     }
   }
 
-  /// Nếu người dùng mở 1 đường dẫn sâu (VD /#/dangkymonhoc) mà cổng web chuyển về trang chủ sau đăng nhập,
-  /// tự điều hướng lại đúng trang đích 1 lần.
-  void _scheduleRestoreTargetRoute() {
-    if (_didRestoreTargetAfterLogin) return;
-    final initialUri = Uri.tryParse(widget.initialUrl);
-    if (initialUri == null) return;
-    final hasDeepTarget = (initialUri.fragment.isNotEmpty &&
-            initialUri.fragment != '/' &&
-            !initialUri.fragment.toLowerCase().contains('login')) ||
-        (initialUri.path.length > 1 &&
-            !initialUri.path.toLowerCase().contains('login'));
-    if (!hasDeepTarget) return;
+  String _routeKey(Uri uri) {
+    final frag =
+        uri.fragment.trim().replaceAll(RegExp(r'^/+|/+$'), '').toLowerCase();
+    if (frag.isNotEmpty) return '#/$frag';
+    final path =
+        uri.path.trim().replaceAll(RegExp(r'^/+|/+$'), '').toLowerCase();
+    return '/$path';
+  }
+
+  bool _isHomeLikeRoute(Uri uri) {
+    final key = _routeKey(uri);
+    return key == '/' || key == '#/home' || key.startsWith('#/home?');
+  }
+
+  void _scheduleRestoreTargetRoute({bool reset = false}) {
+    final targetUri = _targetUri;
+    if (targetUri == null || !PortalWebViewAuthBridge.hasDeepRoute(targetUri)) {
+      return;
+    }
+    if (reset) {
+      _didFinishRouteGuard = false;
+      _restoreAttempts = 0;
+      _stableTargetTicks = 0;
+    }
+    if (_didFinishRouteGuard) return;
+    if (_restoreRouteTimer?.isActive == true && !reset) return;
 
     _restoreRouteTimer?.cancel();
-    _restoreRouteTimer = Timer(const Duration(milliseconds: 2200), () async {
-      if (!mounted || _controller == null || _didRestoreTargetAfterLogin) {
-        return;
-      }
-      try {
-        final stillHasPassword =
-            await _controller!.runJavaScriptReturningResult(
-          '''
-          (function() {
-            var pws = document.querySelectorAll('input[type="password"]');
-            for (var i = 0; i < pws.length; i++) {
-              var s = window.getComputedStyle(pws[i]);
-              if (s.display !== 'none' && s.visibility !== 'hidden' && pws[i].offsetParent !== null) {
-                return true;
-              }
-            }
-            return false;
-          })();
-          ''',
-        );
-        if (stillHasPassword == true || '$stillHasPassword' == 'true') return;
+    _restorePollCount = 0;
 
-        final nowUrl = (await _controller!.currentUrl()) ?? _currentUrl;
-        final nowUri = Uri.tryParse(nowUrl);
-        if (nowUri != null &&
-            nowUri.host.toLowerCase() == initialUri.host.toLowerCase() &&
-            nowUrl != widget.initialUrl) {
-          _didRestoreTargetAfterLogin = true;
-          await _controller!.loadRequest(initialUri);
+    const maxPolls = 16;
+    const maxRestoreAttempts = 4;
+    const requiredStableTicks = 4;
+
+    void poll() {
+      _restoreRouteTimer = Timer(const Duration(milliseconds: 700), () async {
+        if (!mounted || _controller == null || _didFinishRouteGuard) {
+          return;
         }
-      } catch (_) {}
-    });
+        _restorePollCount++;
+        try {
+          final rawState = await _controller!.runJavaScriptReturningResult(
+            PortalWebViewAuthBridge.readLiveStateScript,
+          );
+          final state = _decodeJsJsonMap(rawState);
+
+          if (state?['interacted'] == true) {
+            _didFinishRouteGuard = true;
+            return;
+          }
+
+          if (state?['hasPassword'] == true) {
+            _stableTargetTicks = 0;
+            if (_restorePollCount < maxPolls) poll();
+            return;
+          }
+
+          final liveHref = (state?['href'] as String?)?.trim() ?? '';
+          final nowUrl = liveHref.isNotEmpty
+              ? liveHref
+              : ((await _controller!.currentUrl()) ?? _currentUrl);
+          final nowUri = Uri.tryParse(nowUrl);
+          if (nowUri == null ||
+              nowUri.host.toLowerCase() != targetUri.host.toLowerCase()) {
+            if (_restorePollCount < maxPolls) poll();
+            return;
+          }
+
+          final nowKey = _routeKey(nowUri);
+          final targetKey = _routeKey(targetUri);
+          if (nowKey == targetKey) {
+            _stableTargetTicks++;
+            if (_stableTargetTicks >= requiredStableTicks ||
+                _restorePollCount >= maxPolls) {
+              _didFinishRouteGuard = true;
+            } else {
+              poll();
+            }
+            return;
+          }
+
+          if (_isHomeLikeRoute(nowUri)) {
+            _stableTargetTicks = 0;
+            if (_restoreAttempts >= maxRestoreAttempts) {
+              _didFinishRouteGuard = true;
+              return;
+            }
+            _restoreAttempts++;
+            await _controller!.runJavaScript(
+              PortalWebViewAuthBridge.buildSpaRouteScript(
+                targetUri.toString(),
+              ),
+            );
+            if (_restorePollCount < maxPolls) {
+              poll();
+            } else {
+              _didFinishRouteGuard = true;
+            }
+            return;
+          }
+
+          _didFinishRouteGuard = true;
+        } catch (_) {
+          if (_restorePollCount < maxPolls) poll();
+        }
+      });
+    }
+
+    poll();
   }
 
   Future<void> _attemptAutoLogin(
     String url, {
     bool manual = false,
   }) async {
-    if (_controller == null || _isDemo) return;
+    if (_controller == null || _isDemo || _hasInitialHtml) return;
 
     final uri = Uri.tryParse(url);
     if (uri == null || !_isTrustedHost(uri)) {
@@ -352,201 +594,27 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
     }
     _autoLoginAttemptedHosts.add(hostKey);
 
-    if (mounted) {
-      setState(() => _isAutoLoggingIn = true);
+    if (manual) {
+      _startOverlay(autoLogin: true);
     }
 
-    final jsUser = jsonEncode(_savedUsername);
-    final jsPass = jsonEncode(_savedPassword);
-
-    final script = '''
-      (function() {
-        var username = $jsUser;
-        var password = $jsPass;
-        var maxTries = 12;
-        var tries = 0;
-
-        if (window.__tnutAutoLoginTimer) {
-          clearTimeout(window.__tnutAutoLoginTimer);
-          window.__tnutAutoLoginTimer = null;
-        }
-
-        function postStatus(msg) {
-          try {
-            if (window.TnutAutoLogin && typeof window.TnutAutoLogin.postMessage === 'function') {
-              window.TnutAutoLogin.postMessage(msg);
-            }
-          } catch (_) {}
-        }
-
-        function isVisible(el) {
-          if (!el || el.disabled) return false;
-          var style = window.getComputedStyle(el);
-          if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-            return false;
-          }
-          var rect = el.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
-        }
-
-        function setNativeValue(input, value) {
-          input.focus();
-          var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
-          var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
-          if (desc && typeof desc.set === 'function') {
-            desc.set.call(input, value);
-          } else {
-            input.value = value;
-          }
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-          input.dispatchEvent(new Event('blur', { bubbles: true }));
-        }
-
-        function hasCaptcha(root) {
-          var inputs = root.querySelectorAll('input, img, iframe');
-          for (var i = 0; i < inputs.length; i++) {
-            var el = inputs[i];
-            var meta = (
-              (el.name || '') + ' ' +
-              (el.id || '') + ' ' +
-              (el.placeholder || '') + ' ' +
-              (el.className || '') + ' ' +
-              (el.src || '')
-            ).toLowerCase();
-            if (meta.indexOf('captcha') !== -1 ||
-                meta.indexOf('recaptcha') !== -1 ||
-                meta.indexOf('mã bảo vệ') !== -1 ||
-                meta.indexOf('ma bao ve') !== -1) {
-              return true;
-            }
-          }
-          return false;
-        }
-
-        function findUserInput(root, passInput) {
-          var preferred = root.querySelectorAll(
-            'input[name*="user" i], input[name*="ma" i], input[name*="sv" i], input[name*="login" i], input[name*="account" i], input[formcontrolname*="user" i], input[type="email"], input[type="text"], input:not([type])'
-          );
-          var fallback = null;
-          for (var i = 0; i < preferred.length; i++) {
-            var el = preferred[i];
-            if (el === passInput || !isVisible(el)) continue;
-            var t = (el.type || 'text').toLowerCase();
-            if (t === 'password' || t === 'hidden' || t === 'checkbox' || t === 'radio' || t === 'submit' || t === 'button' || t === 'search') {
-              continue;
-            }
-            var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')).toLowerCase();
-            if (hint.indexOf('captcha') !== -1 || hint.indexOf('tìm') !== -1 || hint.indexOf('search') !== -1) {
-              continue;
-            }
-            if (hint.indexOf('user') !== -1 || hint.indexOf('tài khoản') !== -1 || hint.indexOf('tai khoan') !== -1 ||
-                hint.indexOf('đăng nhập') !== -1 || hint.indexOf('dang nhap') !== -1 || hint.indexOf('mssv') !== -1 ||
-                hint.indexOf('mã sv') !== -1 || hint.indexOf('ma sv') !== -1 || hint.indexOf('sinh viên') !== -1 ||
-                hint.indexOf('email') !== -1) {
-              return el;
-            }
-            if (!fallback) fallback = el;
-          }
-          return fallback;
-        }
-
-        function findSubmitButton(root) {
-          var explicit = root.querySelectorAll('button[type="submit"], input[type="submit"]');
-          for (var i = 0; i < explicit.length; i++) {
-            if (isVisible(explicit[i])) return explicit[i];
-          }
-          var candidates = root.querySelectorAll('button, a.btn, [role="button"]');
-          for (var j = 0; j < candidates.length; j++) {
-            var btn = candidates[j];
-            if (!isVisible(btn)) continue;
-            var txt = (btn.innerText || btn.textContent || btn.value || '').trim().toLowerCase();
-            if (txt.indexOf('đăng nhập') !== -1 || txt.indexOf('dang nhap') !== -1 ||
-                txt === 'login' || txt === 'sign in' || txt.indexOf('log in') !== -1) {
-              return btn;
-            }
-          }
-          return null;
-        }
-
-        function tick() {
-          tries++;
-          var passInputs = document.querySelectorAll('input[type="password"]');
-          var passInput = null;
-          for (var i = 0; i < passInputs.length; i++) {
-            if (isVisible(passInputs[i])) {
-              passInput = passInputs[i];
-              break;
-            }
-          }
-
-          if (!passInput) {
-            if (tries < maxTries) {
-              window.__tnutAutoLoginTimer = setTimeout(tick, 350);
-            } else {
-              postStatus('no_form');
-            }
-            return;
-          }
-
-          var formRoot = passInput.closest('form') || document;
-          var userInput = findUserInput(formRoot, passInput) || findUserInput(document, passInput);
-          if (!userInput) {
-            if (tries < maxTries) {
-              window.__tnutAutoLoginTimer = setTimeout(tick, 350);
-            } else {
-              postStatus('no_form');
-            }
-            return;
-          }
-
-          setNativeValue(userInput, username);
-          setNativeValue(passInput, password);
-
-          if (hasCaptcha(formRoot)) {
-            postStatus('captcha');
-            return;
-          }
-
-          setTimeout(function() {
-            var submitBtn = findSubmitButton(formRoot) || findSubmitButton(document);
-            if (submitBtn && !submitBtn.disabled) {
-              submitBtn.click();
-              postStatus('submitted');
-              return;
-            }
-            var form = passInput.closest('form');
-            if (form) {
-              if (typeof form.requestSubmit === 'function') {
-                form.requestSubmit();
-              } else {
-                form.submit();
-              }
-              postStatus('submitted');
-              return;
-            }
-            passInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-            passInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-            postStatus('submitted');
-          }, 180);
-        }
-
-        tick();
-      })();
-    ''';
-
     try {
-      await _controller!.runJavaScript(script);
+      await _controller!.runJavaScript(
+        PortalWebViewAuthBridge.buildAutoLoginScript(
+          username: _savedUsername,
+          password: _savedPassword,
+        ),
+      );
     } catch (_) {
-      if (mounted) {
-        setState(() => _isAutoLoggingIn = false);
-      }
+      _cancelOverlay();
     }
   }
 
   Future<void> _openExternal() async {
     final uri = Uri.tryParse(_currentUrl);
-    if (uri == null) return;
+    if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) {
+      return;
+    }
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -555,10 +623,32 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
     }
   }
 
+  Future<void> _goToTargetHome() async {
+    final home = _targetUri ?? Uri.tryParse(widget.initialUrl);
+    if (home == null) return;
+    if (_hasInitialHtml) {
+      await _controller?.loadHtmlString(
+        widget.initialHtml!,
+        baseUrl: widget.baseUrlForHtml ?? widget.initialUrl,
+      );
+      return;
+    }
+    try {
+      await _controller?.runJavaScript('window.__tnutUserInteracted = false;');
+      await _controller?.runJavaScript(
+        PortalWebViewAuthBridge.buildSpaRouteScript(home.toString()),
+      );
+    } catch (_) {
+      await _controller?.loadRequest(home);
+    }
+    _scheduleRestoreTargetRoute(reset: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final host = Uri.tryParse(_currentUrl)?.host ?? _currentUrl;
+    final busy = _isAutoLoggingIn || _isApplyingStorage;
 
     return Scaffold(
       body: LiquidGlassBackground(
@@ -599,17 +689,21 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
                                 ),
                               ),
                               Text(
-                                _isAutoLoggingIn
-                                    ? 'Đang tự động đăng nhập...'
-                                    : host,
+                                busy
+                                    ? (_isApplyingStorage
+                                        ? 'Đang đồng bộ phiên đăng nhập...'
+                                        : 'Đang tự động đăng nhập...')
+                                    : (_hasInitialHtml && host.isEmpty
+                                        ? 'Chuyển hướng SSO'
+                                        : host),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: _isAutoLoggingIn
+                                  color: busy
                                       ? widget.accentColor
                                       : scheme.onSurfaceVariant,
-                                  fontWeight: _isAutoLoggingIn
+                                  fontWeight: busy
                                       ? FontWeight.w600
                                       : FontWeight.normal,
                                 ),
@@ -617,24 +711,25 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
                             ],
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Tự đăng nhập lại',
-                          icon: _isAutoLoggingIn
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.login_rounded),
-                          onPressed: _isAutoLoggingIn
-                              ? null
-                              : () => _attemptAutoLogin(
-                                    _currentUrl,
-                                    manual: true,
-                                  ),
-                        ),
+                        if (!_hasInitialHtml)
+                          IconButton(
+                            tooltip: 'Tự đăng nhập lại',
+                            icon: busy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.login_rounded),
+                            onPressed: busy
+                                ? null
+                                : () => _attemptAutoLogin(
+                                      _currentUrl,
+                                      manual: true,
+                                    ),
+                          ),
                         IconButton(
                           tooltip: 'Tải lại',
                           icon: const Icon(Icons.refresh_rounded),
@@ -742,9 +837,61 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
                         borderRadius: const BorderRadius.vertical(
                           top: Radius.circular(24),
                         ),
-                        child: _controller == null
-                            ? const Center(child: CircularProgressIndicator())
-                            : WebViewWidget(controller: _controller!),
+                        child: Stack(
+                          children: [
+                            if (_controller == null)
+                              const Center(child: CircularProgressIndicator())
+                            else
+                              WebViewWidget(controller: _controller!),
+                            if (widget.showLoadingOverlay && busy)
+                              Positioned.fill(
+                                child: ColoredBox(
+                                  color: scheme.surface.withValues(alpha: 0.82),
+                                  child: Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 20,
+                                        vertical: 16,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.surfaceContainerHighest
+                                            .withValues(alpha: 0.92),
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2.6,
+                                              color: widget.accentColor,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            _isApplyingStorage
+                                                ? 'Đang đồng bộ phiên đăng nhập...'
+                                                : 'Đang tự động đăng nhập...',
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          TextButton(
+                                            onPressed: _cancelOverlay,
+                                            child: const Text('Bỏ qua'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
               ),
               RepaintBoundary(
@@ -781,12 +928,9 @@ class _PortalWebViewPageState extends ConsumerState<PortalWebViewPage> {
                               : null,
                         ),
                         IconButton(
-                          tooltip: 'Trang chủ cổng trường',
+                          tooltip: 'Trang chủ mục này',
                           icon: const Icon(Icons.home_outlined, size: 22),
-                          onPressed: () {
-                            final home = Uri.tryParse(widget.initialUrl);
-                            if (home != null) _controller?.loadRequest(home);
-                          },
+                          onPressed: _goToTargetHome,
                         ),
                       ],
                     ),

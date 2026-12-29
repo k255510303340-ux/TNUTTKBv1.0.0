@@ -3,22 +3,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:tnut_student_app/core/schools/university_profile.dart';
 import 'package:tnut_student_app/core/theme/liquid_glass.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/graduation_review_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/prerequisites_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/semester_schedule_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/course_withdrawal_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/feedback_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/wishlist_registration_page.dart';
+import 'package:tnut_student_app/features/portal/webview/portal_quick_launcher.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/extended_feature_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/certificate_registration_page.dart';
+import 'package:tnut_student_app/features/portal/presentation/pages/dormitory_page.dart';
 
 class _HubFeature {
-  final String id;
   final String title;
-  final String subtitle;
   final IconData icon;
   final Color color;
-  final bool hasNativeEndpoint;
+  final VoidCallback onTap;
 
   const _HubFeature({
-    required this.id,
     required this.title,
-    required this.subtitle,
     required this.icon,
     required this.color,
-    required this.hasNativeEndpoint,
+    required this.onTap,
+  });
+}
+
+class _HubSection {
+  final String title;
+  final List<_HubFeature> items;
+
+  const _HubSection({
+    required this.title,
+    required this.items,
   });
 }
 
@@ -42,95 +58,302 @@ class PortalHubTab extends ConsumerWidget {
     );
   }
 
+  void _pushPage(BuildContext context, Widget page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  Widget _buildSection(
+    BuildContext context,
+    _HubSection section,
+    bool isDark,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    const crossAxisCount = 4;
+    const crossSpacing = 6.0;
+    const rowSpacing = 12.0;
+    final rowCount = (section.items.length / crossAxisCount).ceil();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 6, bottom: 8),
+          child: Text(
+            section.title,
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        LiquidGlassCard(
+          borderRadius: 28,
+          padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
+          child: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final cellWidth =
+                  (constraints.maxWidth - crossSpacing * (crossAxisCount - 1)) /
+                      crossAxisCount;
+              final iconSize = (cellWidth * 0.78).clamp(52.0, 60.0);
+              final iconRadius = iconSize * 0.28;
+              final glyphSize = (iconSize * 0.50).roundToDouble();
+
+              Widget buildItem(_HubFeature f) {
+                final glyphColor = isDark
+                    ? Color.lerp(f.color, Colors.white, 0.20) ?? f.color
+                    : f.color;
+
+                return Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(iconRadius + 2),
+                    onTap: f.onTap,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 1,
+                        vertical: 2,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: iconSize,
+                            height: iconSize,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(iconRadius),
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: isDark
+                                    ? [
+                                        f.color.withValues(alpha: 0.34),
+                                        f.color.withValues(alpha: 0.16),
+                                      ]
+                                    : [
+                                        f.color.withValues(alpha: 0.18),
+                                        f.color.withValues(alpha: 0.08),
+                                      ],
+                              ),
+                              border: Border.all(
+                                width: 0.9,
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.18)
+                                    : f.color.withValues(alpha: 0.24),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: f.color.withValues(
+                                    alpha: isDark ? 0.22 : 0.14,
+                                  ),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              f.icon,
+                              color: glyphColor,
+                              size: glyphSize,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            f.title,
+                            textAlign: TextAlign.center,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.2,
+                              fontWeight: FontWeight.w600,
+                              height: 1.15,
+                              letterSpacing: -0.1,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int r = 0; r < rowCount; r++) ...[
+                    if (r > 0) const SizedBox(height: rowSpacing),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (int c = 0; c < crossAxisCount; c++) ...[
+                          if (c > 0) const SizedBox(width: crossSpacing),
+                          Expanded(
+                            child: (r * crossAxisCount + c) <
+                                    section.items.length
+                                ? buildItem(
+                                    section.items[r * crossAxisCount + c],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final school =
         ref.watch(multiSchoolProvider).activeSchool ?? SchoolRegistry.tnut;
-    final ep = school.endpoints;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
 
-    String subFor(String id) => ep.pathForModule(id).trim().isNotEmpty
-        ? 'API native'
-        : 'Native • Gắn API';
-
-    final features = <_HubFeature>[
-      _HubFeature(
-        id: 'news',
-        title: 'Thông báo & Tin tức',
-        subtitle: subFor('news'),
-        icon: Icons.campaign_outlined,
-        color: const Color(0xFF2563EB),
-        hasNativeEndpoint: ep.pathForModule('news').trim().isNotEmpty,
+    final sections = <_HubSection>[
+      _HubSection(
+        title: 'Học tập',
+        items: [
+          _HubFeature(
+            title: 'Chương trình ĐT',
+            icon: Icons.menu_book_rounded,
+            color: const Color(0xFF7C3AED),
+            onTap: () => onOpenWebFeature?.call(school, 'curriculum'),
+          ),
+          _HubFeature(
+            title: 'Đăng ký HP',
+            icon: Icons.app_registration_rounded,
+            color: const Color(0xFFEA580C),
+            onTap: () => onOpenWebFeature?.call(school, 'registration'),
+          ),
+          _HubFeature(
+            title: 'Điểm danh',
+            icon: Icons.fact_check_rounded,
+            color: const Color(0xFF16A34A),
+            onTap: () => onOpenWebFeature?.call(school, 'attendance'),
+          ),
+          _HubFeature(
+            title: 'Khảo sát',
+            icon: Icons.rate_review_rounded,
+            color: const Color(0xFFDB2777),
+            onTap: () => onOpenWebFeature?.call(school, 'survey'),
+          ),
+          _HubFeature(
+            title: 'TKB học kỳ',
+            icon: Icons.date_range_rounded,
+            color: const Color(0xFF2563EB),
+            onTap: () => _pushPage(context, const SemesterSchedulePage()),
+          ),
+          _HubFeature(
+            title: 'Môn tiên quyết',
+            icon: Icons.account_tree_rounded,
+            color: const Color(0xFF0D9488),
+            onTap: () => _pushPage(context, const PrerequisitesPage()),
+          ),
+          _HubFeature(
+            title: 'Xét tốt nghiệp',
+            icon: Icons.workspace_premium_rounded,
+            color: const Color(0xFF9333EA),
+            onTap: () => _pushPage(context, const GraduationReviewPage()),
+          ),
+          _HubFeature(
+            title: 'ĐK nguyện vọng',
+            icon: Icons.playlist_add_rounded,
+            color: const Color(0xFFD97706),
+            onTap: () => _pushPage(context, const WishlistRegistrationPage()),
+          ),
+          _HubFeature(
+            title: 'Rút môn học đã đăng ký',
+            icon: Icons.remove_circle_outline_rounded,
+            color: const Color(0xFFDC2626),
+            onTap: () => _pushPage(context, const CourseWithdrawalPage()),
+          ),
+          _HubFeature(
+            title: 'Đăng ký thi lại',
+            icon: Icons.replay_rounded,
+            color: const Color(0xFF9333EA),
+            onTap: () => _pushPage(
+              context,
+              ExtendedFeaturePage(
+                school: school,
+                featureId: 'registration',
+                initialRetakeOnly: true,
+                customTitle: 'Đăng ký thi lại',
+              ),
+            ),
+          ),
+        ],
       ),
-      _HubFeature(
-        id: 'profile',
-        title: 'Hồ sơ sinh viên',
-        subtitle: subFor('profile'),
-        icon: Icons.person_outline_rounded,
-        color: const Color(0xFF0D9488),
-        hasNativeEndpoint: ep.pathForModule('profile').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'curriculum',
-        title: 'Chương trình đào tạo',
-        subtitle: subFor('curriculum'),
-        icon: Icons.menu_book_outlined,
-        color: const Color(0xFF7C3AED),
-        hasNativeEndpoint: ep.pathForModule('curriculum').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'registration',
-        title: 'Đăng ký học phần',
-        subtitle: subFor('registration'),
-        icon: Icons.app_registration_rounded,
-        color: const Color(0xFFEA580C),
-        hasNativeEndpoint: ep.pathForModule('registration').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'attendance',
-        title: 'Kết quả điểm danh',
-        subtitle: subFor('attendance'),
-        icon: Icons.fact_check_outlined,
-        color: const Color(0xFF16A34A),
-        hasNativeEndpoint: ep.pathForModule('attendance').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'survey',
-        title: 'Khảo sát đánh giá',
-        subtitle: subFor('survey'),
-        icon: Icons.rate_review_outlined,
-        color: const Color(0xFFDB2777),
-        hasNativeEndpoint: ep.pathForModule('survey').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'receipts',
-        title: 'Hóa đơn & Công nợ',
-        subtitle: subFor('receipts'),
-        icon: Icons.receipt_long_outlined,
-        color: const Color(0xFF0284C7),
-        hasNativeEndpoint: ep.pathForModule('receipts').trim().isNotEmpty,
-      ),
-      _HubFeature(
-        id: 'one_stop',
-        title: 'Một cửa hành chính',
-        subtitle: subFor('one_stop'),
-        icon: Icons.support_agent_outlined,
-        color: const Color(0xFF64748B),
-        hasNativeEndpoint: ep.pathForModule('one_stop').trim().isNotEmpty,
+      _HubSection(
+        title: 'Sinh viên & Tiện ích',
+        items: [
+          _HubFeature(
+            title: 'Thông báo',
+            icon: Icons.campaign_rounded,
+            color: const Color(0xFF2563EB),
+            onTap: () => onOpenWebFeature?.call(school, 'news'),
+          ),
+          _HubFeature(
+            title: 'Hồ sơ SV',
+            icon: Icons.person_rounded,
+            color: const Color(0xFF0D9488),
+            onTap: () => onOpenWebFeature?.call(school, 'profile'),
+          ),
+          _HubFeature(
+            title: 'Hóa đơn',
+            icon: Icons.receipt_long_rounded,
+            color: const Color(0xFF0284C7),
+            onTap: () => onOpenWebFeature?.call(school, 'receipts'),
+          ),
+          _HubFeature(
+            title: 'Rèn luyện',
+            icon: Icons.emoji_events_rounded,
+            color: const Color(0xFFF59E0B),
+            onTap: () => PortalQuickLauncher.openTrainingActivity(
+              context: context,
+              ref: ref,
+              school: school,
+              accentColor: const Color(0xFFF59E0B),
+            ),
+          ),
+          _HubFeature(
+            title: 'Gửi ý kiến',
+            icon: Icons.feedback_rounded,
+            color: const Color(0xFF4F46E5),
+            onTap: () => _pushPage(context, const FeedbackPage()),
+          ),
+          _HubFeature(
+            title: 'Giấy chứng nhận',
+            icon: Icons.description_outlined,
+            color: const Color(0xFF0EA5E9),
+            onTap: () => _pushPage(context, const CertificateRegistrationPage()),
+          ),
+          _HubFeature(
+            title: 'Ký túc xá',
+            icon: Icons.bed_rounded,
+            color: const Color(0xFF059669),
+            onTap: () => _pushPage(context, const DormitoryPage()),
+          ),
+        ],
       ),
     ];
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 108),
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 104),
       children: [
         LiquidGlassCard(
-          padding: const EdgeInsets.all(14),
-          borderRadius: 22,
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          borderRadius: 26,
           onTap: () => _openSchoolManager(context),
           child: Row(
             children: [
               CircleAvatar(
+                radius: 21,
                 backgroundColor: school.accentColor,
                 child: Text(
                   school.shortName.characters.take(2).toString(),
@@ -206,94 +429,10 @@ class PortalHubTab extends ConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 10),
-          child: Text(
-            'Tiện ích cổng trường (Native)',
-            style: Theme.of(context)
-                .textTheme
-                .titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        ),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: features.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            mainAxisExtent: 128,
-          ),
-          itemBuilder: (ctx, i) {
-            final f = features[i];
-            return LiquidGlassCard(
-              borderRadius: 22,
-              padding: const EdgeInsets.all(14),
-              onTap: () => onOpenWebFeature?.call(school, f.id),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: f.color.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(f.icon, color: f.color, size: 20),
-                      ),
-                      const Spacer(),
-                      Icon(
-                        f.hasNativeEndpoint
-                            ? Icons.check_circle_rounded
-                            : Icons.tune_rounded,
-                        size: 16,
-                        color: f.hasNativeEndpoint
-                            ? const Color(0xFF16A34A)
-                            : scheme.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        f.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13.5,
-                          height: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        f.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: f.hasNativeEndpoint
-                              ? const Color(0xFF16A34A)
-                              : scheme.onSurfaceVariant,
-                          fontWeight: f.hasNativeEndpoint
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
+        for (final section in sections) ...[
+          const SizedBox(height: 14),
+          _buildSection(context, section, isDark),
+        ],
       ],
     );
   }

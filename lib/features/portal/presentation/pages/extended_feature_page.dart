@@ -9,8 +9,9 @@ import 'package:tnut_student_app/features/portal/electronic_invoice_file_helper.
 import 'package:tnut_student_app/features/portal/electronic_invoice_section.dart';
 import 'package:tnut_student_app/features/portal/data/extended_portal_repository.dart';
 import 'package:tnut_student_app/features/portal/domain/extended_portal_models.dart';
-import 'package:tnut_student_app/features/portal/presentation/pages/portal_webview_page.dart';
+import 'package:tnut_student_app/features/portal/webview/portal_quick_launcher.dart';
 import 'package:tnut_student_app/features/portal/presentation/portal_providers.dart';
+import 'package:tnut_student_app/features/portal/presentation/widgets/course_action_button.dart';
 
 enum _ExtendedModuleKind {
   news('news', 'Thông báo & Tin tức'),
@@ -48,6 +49,8 @@ enum _NoticeFilter { all, mustRead, unread }
 
 enum _CurriculumFilter { all, mandatory, elective, passed, notPassed }
 
+enum _RegistrationCourseFilter { all, retake, curriculum }
+
 class _SurveyPayload {
   final List<SurveySemesterItem> semesters;
   final int selectedSemester;
@@ -76,12 +79,16 @@ class ExtendedFeaturePage extends ConsumerStatefulWidget {
   final UniversityProfile school;
   final String featureId;
   final ExtendedPortalRepository? repository;
+  final bool initialRetakeOnly;
+  final String? customTitle;
 
   const ExtendedFeaturePage({
     super.key,
     required this.school,
     required this.featureId,
     this.repository,
+    this.initialRetakeOnly = false,
+    this.customTitle,
   });
 
   @override
@@ -111,6 +118,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
   int _registrationTab = 0; // 0 = Môn mở đăng ký, 1 = Đã đăng ký
   String _registrationQuery = '';
   bool _onlyAvailableCourses = false;
+  late _RegistrationCourseFilter _registrationFilter;
 
   int _selectedAcademicSemester = 20261;
   int _selectedAttendanceSemester = 20262;
@@ -124,6 +132,9 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
   void initState() {
     super.initState();
     _module = _ExtendedModuleKind.fromId(widget.featureId);
+    _registrationFilter = widget.initialRetakeOnly
+        ? _RegistrationCourseFilter.retake
+        : _RegistrationCourseFilter.all;
     _future = _createFuture(widget.school);
   }
 
@@ -139,6 +150,11 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
       _cachedSurveySemesters = const [];
       _selectedSurveySemester = null;
       _future = _createFuture(widget.school);
+    }
+    if (oldWidget.initialRetakeOnly != widget.initialRetakeOnly) {
+      _registrationFilter = widget.initialRetakeOnly
+          ? _RegistrationCourseFilter.retake
+          : _RegistrationCourseFilter.all;
     }
   }
 
@@ -250,22 +266,28 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
     String? customUrl,
     String? title,
   }) {
-    final target = (customUrl != null && customUrl.trim().isNotEmpty)
-        ? customUrl.trim()
+    final custom = customUrl?.trim() ?? '';
+    final route = custom.isNotEmpty
+        ? null
         : switch (_module) {
-            _ExtendedModuleKind.registration =>
-              '${school.normalizedBaseUrl}/#/dangkymonhoc',
-            _ => school.normalizedBaseUrl,
+            _ExtendedModuleKind.news => '/#/xemthongbao',
+            _ExtendedModuleKind.profile => '/#/capnhatlylich',
+            _ExtendedModuleKind.academicSummary => '/#/diem',
+            _ExtendedModuleKind.curriculum => '/#/ctdt',
+            _ExtendedModuleKind.registration => '/#/dangkymonhoc',
+            _ExtendedModuleKind.survey => '/#/home/danhgia',
+            _ExtendedModuleKind.receipts => '/#/thanhtoanonline',
+            _ExtendedModuleKind.attendance => '/#/dsdiemdanhcuasinhvien',
+            _ExtendedModuleKind.oneStop => '/#/dkgiaychungnhan',
           };
-    final url = target.isEmpty ? school.normalizedBaseUrl : target;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PortalWebViewPage(
-          title: title ?? '${_module.title} • ${school.shortName}',
-          initialUrl: url,
-          accentColor: school.accentColor,
-        ),
-      ),
+    PortalQuickLauncher.openPortalRoute(
+      context: context,
+      ref: ref,
+      school: school,
+      title: title ?? '${_module.title} • ${school.shortName}',
+      initialUrl: custom.isNotEmpty ? custom : school.normalizedBaseUrl,
+      targetRoute: route,
+      accentColor: school.accentColor,
     );
   }
 
@@ -361,7 +383,9 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                       ),
                       Expanded(
                         child: Text(
-                          _module.title,
+                          (widget.customTitle?.trim().isNotEmpty ?? false)
+                              ? widget.customTitle!.trim()
+                              : _module.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -773,12 +797,27 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final openList = payload.openCourses.items;
+    final registeredMap = <String, RegisteredCourseItem>{
+      for (final r in payload.registered.realCourses)
+        if (r.classGroupId.isNotEmpty) r.classGroupId: r,
+    };
+
+    final retakeCount = openList.where((c) => c.isFailed).length;
+    final curriculumCount = openList.where((c) => c.isInCurriculum).length;
+
     final filtered = openList.where((c) {
+      final matchScope = switch (_registrationFilter) {
+        _RegistrationCourseFilter.all => true,
+        _RegistrationCourseFilter.retake => c.isFailed,
+        _RegistrationCourseFilter.curriculum => c.isInCurriculum,
+      };
+      if (!matchScope) return false;
       if (_onlyAvailableCourses && !c.hasSlots) return false;
       if (_registrationQuery.isEmpty) return true;
       final q = _registrationQuery;
       return c.subjectCode.toLowerCase().contains(q) ||
           c.subjectName.toLowerCase().contains(q) ||
+          c.groupCode.toLowerCase().contains(q) ||
           c.className.toLowerCase().contains(q) ||
           c.scheduleText.toLowerCase().contains(q);
     }).toList();
@@ -791,6 +830,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
             borderRadius: 20,
             padding: const EdgeInsets.all(10),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
@@ -805,7 +845,8 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: _buildPillChip(
-                        label: 'Đã đăng ký',
+                        label:
+                            'Đã đăng ký (${payload.registered.realCourses.length})',
                         selected: _registrationTab == 1,
                         accentColor: school.accentColor,
                         onTap: () => setState(() => _registrationTab = 1),
@@ -820,7 +861,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                       () => _registrationQuery = v.trim().toLowerCase(),
                     ),
                     decoration: InputDecoration(
-                      hintText: 'Tìm mã môn, tên môn, lớp...',
+                      hintText: 'Tìm mã môn, tên môn, nhóm, lớp...',
                       prefixIcon: const Icon(Icons.search_rounded, size: 20),
                       isDense: true,
                       filled: true,
@@ -830,6 +871,46 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildPillChip(
+                          label: 'Tất cả (${openList.length})',
+                          selected: _registrationFilter ==
+                              _RegistrationCourseFilter.all,
+                          accentColor: school.accentColor,
+                          onTap: () => setState(
+                            () => _registrationFilter =
+                                _RegistrationCourseFilter.all,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _buildPillChip(
+                          label: 'Học lại / Thi lại ($retakeCount)',
+                          selected: _registrationFilter ==
+                              _RegistrationCourseFilter.retake,
+                          accentColor: const Color(0xFF9333EA),
+                          onTap: () => setState(
+                            () => _registrationFilter =
+                                _RegistrationCourseFilter.retake,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _buildPillChip(
+                          label: 'Trong CTĐT ($curriculumCount)',
+                          selected: _registrationFilter ==
+                              _RegistrationCourseFilter.curriculum,
+                          accentColor: school.accentColor,
+                          onTap: () => setState(
+                            () => _registrationFilter =
+                                _RegistrationCourseFilter.curriculum,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       _buildPillChip(
@@ -849,7 +930,7 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                           title: 'Đăng ký môn học',
                         ),
                         icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: const Text('Tích ĐK Web'),
+                        label: const Text('Mở Web'),
                       ),
                     ],
                   ),
@@ -876,105 +957,155 @@ class _ExtendedFeaturePageState extends ConsumerState<ExtendedFeaturePage> {
                     else if (filtered.isEmpty)
                       _buildEmptyCard(
                         context,
-                        payload.openCourses.message.isNotEmpty
-                            ? payload.openCourses.message
-                            : 'Chưa có môn học mở cho đăng ký (hoặc đang ngoài đợt ĐK).',
+                        _registrationFilter ==
+                                    _RegistrationCourseFilter.retake &&
+                                openList.isNotEmpty
+                            ? 'Không có môn học lại / thi lại nào phù hợp bộ lọc.'
+                            : (payload.openCourses.message.isNotEmpty
+                                ? payload.openCourses.message
+                                : 'Chưa có môn học mở cho đăng ký (hoặc đang ngoài đợt ĐK).'),
                       )
                     else
                       for (final c in filtered)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: LiquidGlassCard(
-                            borderRadius: 20,
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        c.subjectName,
-                                        style: const TextStyle(
-                                          fontSize: 14.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    _buildStatusBadge(
-                                      c.isRegistered
-                                          ? 'Đã ĐK'
-                                          : (c.hasSlots
-                                              ? 'Còn ${c.remainingSlots}/${c.maxSlots}'
-                                              : 'Hết chỗ'),
-                                      c.isRegistered
-                                          ? const Color(0xFF16A34A)
-                                          : (c.hasSlots
-                                              ? school.accentColor
-                                              : const Color(0xFFDC2626)),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 4,
-                                  children: [
-                                    if (c.subjectCode.isNotEmpty)
-                                      _buildStatusBadge(
-                                        c.subjectCode,
-                                        school.accentColor,
-                                      ),
-                                    if (c.groupCode.isNotEmpty)
-                                      _buildStatusBadge(
-                                        'Nhóm ${c.groupCode}',
-                                        const Color(0xFF0284C7),
-                                      ),
-                                    if (c.credits > 0)
-                                      _buildStatusBadge(
-                                        '${_formatCredits(c.credits)} TC',
-                                        const Color(0xFF7C3AED),
-                                      ),
-                                    if (c.className.isNotEmpty)
-                                      _buildStatusBadge(
-                                        c.className,
-                                        const Color(0xFFD97706),
-                                      ),
-                                  ],
-                                ),
-                                if (c.scheduleText.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    c.scheduleText,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      height: 1.4,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                                if (!c.isEnabled &&
-                                    c.disabledReason.isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    c.disabledReason,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: scheme.error,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
+                        _buildOpenCourseCard(
+                          context,
+                          school,
+                          c,
+                          registeredMap[c.idToHoc],
+                          scheme,
                         ),
                   ],
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _buildOpenCourseCard(
+    BuildContext context,
+    UniversityProfile school,
+    OpenCourseGroup c,
+    RegisteredCourseItem? regItem,
+    ColorScheme scheme,
+  ) {
+    final isReg = c.isRegistered || regItem != null;
+    final canAct = c.idToHoc.isNotEmpty &&
+        (isReg
+            ? (regItem?.canDelete ?? c.isEnabled)
+            : (c.isEnabled && c.hasSlots));
+    final lockReason = isReg
+        ? ((regItem != null &&
+                !regItem.canDelete &&
+                regItem.deleteReason.isNotEmpty)
+            ? regItem.deleteReason
+            : (!c.isEnabled ? c.disabledReason : ''))
+        : (!c.isEnabled ? c.disabledReason : '');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: LiquidGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    c.subjectName,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _buildStatusBadge(
+                  isReg
+                      ? 'Đã ĐK'
+                      : (c.hasSlots
+                          ? 'Còn ${c.remainingSlots}/${c.maxSlots}'
+                          : 'Hết chỗ'),
+                  isReg
+                      ? const Color(0xFF16A34A)
+                      : (c.hasSlots
+                          ? school.accentColor
+                          : const Color(0xFFDC2626)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                if (c.subjectCode.isNotEmpty)
+                  _buildStatusBadge(c.subjectCode, school.accentColor),
+                if (c.groupCode.isNotEmpty)
+                  _buildStatusBadge(
+                    'Nhóm ${c.groupCode}',
+                    c.isRetakeGroup
+                        ? const Color(0xFF9333EA)
+                        : const Color(0xFF0284C7),
+                  ),
+                if (c.isFailed)
+                  _buildStatusBadge('Học lại', const Color(0xFF9333EA)),
+                if (c.credits > 0)
+                  _buildStatusBadge(
+                    '${_formatCredits(c.credits)} TC',
+                    const Color(0xFF7C3AED),
+                  ),
+                if (c.className.isNotEmpty)
+                  _buildStatusBadge(c.className, const Color(0xFFD97706)),
+              ],
+            ),
+            if (c.scheduleText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                c.scheduleText,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.4,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (!canAct && lockReason.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                lockReason,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (canAct) ...[
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: CourseActionButton(
+                  school: school,
+                  groupId: c.idToHoc,
+                  courseCode: c.subjectCode,
+                  courseName: c.subjectName,
+                  groupCode: c.groupCode,
+                  isRegistered: isReg,
+                  onRefreshLists: () async {
+                    if (!mounted) return;
+                    _reload(school);
+                    final f = _future;
+                    if (f != null) await f;
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 

@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tnut_student_app/features/portal/webview/portal_webview_auth_bridge.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class PortalWebViewPage extends StatefulWidget {
@@ -8,6 +9,16 @@ class PortalWebViewPage extends StatefulWidget {
   final String initialUrl;
   final Color accentColor;
   final bool autoLogin;
+  final String? targetRoute;
+  final bool interceptNewWindow;
+  final bool showLoadingOverlay;
+  final String? initialHtml;
+  final String? baseUrlForHtml;
+  final List<String> allowedHosts;
+  final Map<String, String> localStorageEntries;
+  final Map<String, String> sessionStorageEntries;
+  final Map<String, String> Function(String accessToken)? localStorageBuilder;
+  final Map<String, String> Function(String accessToken)? sessionStorageBuilder;
 
   const PortalWebViewPage({
     super.key,
@@ -15,6 +26,16 @@ class PortalWebViewPage extends StatefulWidget {
     required this.initialUrl,
     this.accentColor = const Color(0xFF2563EB),
     this.autoLogin = true,
+    this.targetRoute,
+    this.interceptNewWindow = true,
+    this.showLoadingOverlay = true,
+    this.initialHtml,
+    this.baseUrlForHtml,
+    this.allowedHosts = const [],
+    this.localStorageEntries = const {},
+    this.sessionStorageEntries = const {},
+    this.localStorageBuilder,
+    this.sessionStorageBuilder,
   });
 
   @override
@@ -24,11 +45,22 @@ class PortalWebViewPage extends StatefulWidget {
 class _PortalWebViewPageState extends State<PortalWebViewPage> {
   String? _errorText;
 
+  String get _effectiveUrl {
+    final resolved = PortalWebViewAuthBridge.resolveTargetUri(
+      widget.initialUrl,
+      widget.targetRoute,
+    );
+    return resolved?.toString() ??
+        (widget.baseUrlForHtml?.trim().isNotEmpty == true
+            ? widget.baseUrlForHtml!.trim()
+            : widget.initialUrl);
+  }
+
   Future<void> _openInNewTab() async {
-    final uri = Uri.tryParse(widget.initialUrl.trim());
+    final target = _effectiveUrl.trim();
+    final uri = Uri.tryParse(target);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      setState(
-          () => _errorText = 'Đường dẫn không hợp lệ: ${widget.initialUrl}');
+      setState(() => _errorText = 'Đường dẫn không hợp lệ: $target');
       return;
     }
 
@@ -43,7 +75,7 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
   }
 
   Future<void> _copyUrl() async {
-    await Clipboard.setData(ClipboardData(text: widget.initialUrl));
+    await Clipboard.setData(ClipboardData(text: _effectiveUrl));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Đã sao chép đường dẫn.')),
@@ -53,6 +85,9 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final hasHtml =
+        widget.initialHtml != null && widget.initialHtml!.trim().isNotEmpty;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
@@ -66,17 +101,22 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.open_in_new_rounded,
-                    size: 48, color: widget.accentColor),
+                Icon(
+                  Icons.open_in_new_rounded,
+                  size: 48,
+                  color: widget.accentColor,
+                ),
                 const SizedBox(height: 16),
                 Text(
-                  'Trên bản Web/PWA, trang cổng thông tin sẽ mở trong tab mới để tránh bị trình duyệt chặn nhúng.',
+                  hasHtml
+                      ? 'Mục chuyển hướng SSO dạng form hiện hỗ trợ trực tiếp trên ứng dụng Android/iOS. Bạn vẫn có thể mở cổng trường trên tab mới.'
+                      : 'Trên bản Web/PWA, trang cổng thông tin sẽ mở trong tab mới để tránh bị trình duyệt chặn nhúng.',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 12),
                 SelectableText(
-                  widget.initialUrl,
+                  _effectiveUrl,
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,

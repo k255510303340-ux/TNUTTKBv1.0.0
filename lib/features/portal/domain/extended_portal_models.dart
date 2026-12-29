@@ -1156,6 +1156,9 @@ class OpenCourseGroup {
   final bool isRegistered;
   final bool isEnabled;
   final String disabledReason;
+  final bool isFailed;
+  final bool isRetakeFlag;
+  final bool isInCurriculum;
 
   const OpenCourseGroup({
     required this.idToHoc,
@@ -1170,9 +1173,13 @@ class OpenCourseGroup {
     required this.isRegistered,
     required this.isEnabled,
     required this.disabledReason,
+    this.isFailed = false,
+    this.isRetakeFlag = false,
+    this.isInCurriculum = false,
   });
 
   bool get hasSlots => remainingSlots > 0;
+  bool get isRetakeGroup => groupCode.toUpperCase().contains('THILAI');
 }
 
 class OpenCoursesResponse {
@@ -1232,6 +1239,9 @@ class OpenCoursesResponse {
           isRegistered: _asBool(m['is_dk']),
           isEnabled: m['enable'] == null ? true : _asBool(m['enable']),
           disabledReason: _asTrimmed(m['gc_enable'] ?? m['ly_do']),
+          isFailed: _asBool(m['is_rot']),
+          isRetakeFlag: _asBool(m['is_hl']),
+          isInCurriculum: _asBool(m['is_ctdt']),
         ),
       );
     }
